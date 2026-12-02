@@ -143,7 +143,7 @@ bool detectX3DisplayIsUc8279() {
 
 }  // namespace
 
-void HalGPIO::begin() {
+void HalGPIO::begin(const bool deferTouch) {
 #if FREEINK_DEVICE_X4 || FREEINK_DEVICE_X3
 #ifdef FORCE_DEVICE_X3
   _deviceType = DeviceType::X3;
@@ -173,9 +173,11 @@ void HalGPIO::begin() {
     pinMode(UART0_RXD, INPUT);
   }
 #endif
-  inputMgr.begin();
+  inputMgr.begin(deferTouch);
   InputWake::begin();
 }
+
+void HalGPIO::beginTouch() { inputMgr.beginTouch(); }
 
 bool HalGPIO::waitForInput(const uint32_t timeoutMs) { return InputWake::wait(timeoutMs, inputMgr); }
 void HalGPIO::startButtonCapture() { InputWake::startCapture(); }
