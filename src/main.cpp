@@ -1585,7 +1585,12 @@ void setup() {
     clearSilentRestartReaderPageBuild();
   }
 
-  gpio.begin();
+  // deferTouch: the touch controller's fixed reset/probe waits (~170-250ms on
+  // GT911/TMA525C) run from loop() once the first activity has entered and
+  // kicked its first render, so they overlap the page's refresh instead of
+  // preceding it. The I2C bus/power rail touch shares with the RTC, gauge,
+  // charger and Picco frontlight is still begun here, by beginTouchBus().
+  gpio.begin(/*deferTouch=*/true);
 #if FREEINK_DEVICE_PICCO
   // Latch the boot position without changing the saved firmware state.
   piccoSlideSwitch.update(gpio.isToggleSwitchOn());
@@ -2447,6 +2452,17 @@ void loop() {
   const unsigned long activityStartTime = millis();
   activityManager.loop();
 #if CROSSINK_APP_CAP_TOUCH
+  // Deferred touch bring-up (see gpio.begin(deferTouch) in setup()): the first
+  // activity has entered and kicked its first render, so the controller's
+  // fixed waits now run under the page instead of in front of it. Touch
+  // reports nothing until this returns; buttons work throughout.
+  {
+    static bool touchStarted = false;
+    if (!touchStarted) {
+      touchStarted = true;
+      gpio.beginTouch();
+    }
+  }
   // A delayed Home event is valid for this activity dispatch only. If an
   // unrelated gesture took priority, do not carry it into the next activity.
   mappedInputManager.clearDeferredHomeGesture();

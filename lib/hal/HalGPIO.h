@@ -87,8 +87,11 @@ class HalGPIO {
   // profile, not the X3/X4 runtime detection.
   bool hasEdgeSideButtons() const;
 
-  // Start button GPIO and setup SPI for screen and SD card
-  void begin();
+  // Start button GPIO and setup SPI for screen and SD card. deferTouch leaves the
+  // touch controller to beginTouch(), for a caller that wants its fixed power-on
+  // waits to run under the first screen's render instead of in front of it.
+  void begin(bool deferTouch = false);
+  void beginTouch();
 
   // Button input methods
   void update();
