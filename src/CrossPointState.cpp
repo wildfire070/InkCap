@@ -131,7 +131,6 @@ void CrossPointState::toJson(JsonDocument& doc) const {
   for (int i = 0; i < BOOT_RECENT_COUNT; i++) recentBootArr.add(recentBootImages[i]);
   doc["recentBootPos"] = recentBootPos;
   doc["recentBootFill"] = recentBootFill;
-  doc["readerActivityLoadCount"] = readerActivityLoadCount;
   doc["lastSleepFromReader"] = lastSleepFromReader;
   doc["pendingBookmarkSpine"] = pendingBookmarkSpine;
   doc["pendingBookmarkProgress"] = pendingBookmarkProgress;
@@ -189,7 +188,6 @@ bool CrossPointState::fromJson(JsonVariantConst doc) {
   }
   recentBootFill = doc["recentBootFill"] | static_cast<uint8_t>(0);
   recentBootFill = static_cast<uint8_t>(std::min(static_cast<int>(recentBootFill), actualBootCount));
-  readerActivityLoadCount = doc["readerActivityLoadCount"] | static_cast<uint8_t>(0);
   lastSleepFromReader = doc["lastSleepFromReader"] | false;
   pendingBookmarkSpine = doc["pendingBookmarkSpine"] | static_cast<uint16_t>(UINT16_MAX);
   pendingBookmarkProgress = doc["pendingBookmarkProgress"] | static_cast<float>(-1.0f);
@@ -243,7 +241,10 @@ bool CrossPointState::loadFromBinaryFile() {
   }
 
   if (version >= 3) {
-    serialization::readPod(inputFile, readerActivityLoadCount);
+    // readerActivityLoadCount, retired (ReaderBootGuard lives in RTC memory instead) -- the
+    // byte must still be consumed so every later field's position in this legacy blob holds.
+    uint8_t legacyReaderActivityLoadCount = 0;
+    serialization::readPod(inputFile, legacyReaderActivityLoadCount);
   }
 
   if (version >= 4) {
