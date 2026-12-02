@@ -40,6 +40,7 @@
 #include "components/themes/lyra/LyraCarouselTheme.h"
 #include "fontIds.h"
 #include "util/BookCacheUtils.h"
+#include "util/ReaderBootGuard.h"
 
 namespace {
 constexpr unsigned long MIN_READING_STATS_PAGE_MS = 2000UL;
@@ -179,7 +180,7 @@ void XtcReaderActivity::onExit() {
   }
   pluginEvents.exit(getCurrentBookPath(), getScreenshotInfo().progressPercent);
 
-  APP_STATE.readerActivityLoadCount = 0;
+  ReaderBootGuard::clear();  // a clean exit: the next boot may resume this book
   APP_STATE.saveToFile();
 
   finalizeReadingStatsOnExit();

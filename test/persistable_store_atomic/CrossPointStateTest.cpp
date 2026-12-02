@@ -24,15 +24,15 @@ TEST_F(CrossPointStateTest, SkipsRepeatedSuccessfulSnapshot) {
 }
 
 TEST_F(CrossPointStateTest, PersistsReaderExitAndWallpaperChanges) {
-  APP_STATE.readerActivityLoadCount = 1;
+  APP_STATE.lastSleepFromReader = true;
   ASSERT_TRUE(APP_STATE.saveToFile());
-  APP_STATE.readerActivityLoadCount = 0;
+  APP_STATE.lastSleepFromReader = false;
   ASSERT_TRUE(APP_STATE.saveToFile());
   APP_STATE.pushRecentSleep(9);
   ASSERT_TRUE(APP_STATE.saveToFile());
   EXPECT_EQ(Storage.writeAttempts, 3U);
   ASSERT_TRUE(APP_STATE.loadFromFile());
-  EXPECT_EQ(APP_STATE.readerActivityLoadCount, 0);
+  EXPECT_EQ(APP_STATE.lastSleepFromReader, false);
   EXPECT_TRUE(APP_STATE.isRecentSleep(9, 1));
 }
 
