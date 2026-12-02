@@ -26,6 +26,7 @@
 #include "activities/boot_sleep/SleepCoverAssets.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
+#include "util/ReaderBootGuard.h"
 
 namespace {
 constexpr size_t CHUNK_SIZE = 8 * 1024;  // 8KB chunk for reading
@@ -211,7 +212,7 @@ void TxtReaderActivity::onExit() {
 
   pageOffsets.clear();
   currentPageLines.clear();
-  APP_STATE.readerActivityLoadCount = 0;
+  ReaderBootGuard::clear();  // a clean exit: the next boot may resume this book
   APP_STATE.saveToFile();
   txt.reset();
 }

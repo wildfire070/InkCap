@@ -110,6 +110,7 @@
 #include "util/Dictionary.h"
 #include "util/KOReaderAutoSync.h"
 #include "util/ProgressAutoSync.h"
+#include "util/ReaderBootGuard.h"
 #include "util/ScreenshotUtil.h"
 
 // Brings the reader-settings-persistence constants/functions (READER_SETTINGS_FILE_NAME,
@@ -2584,7 +2585,7 @@ void EpubReaderActivity::onExit() {
   // Reset orientation back to portrait for the rest of the UI
   renderer.setOrientation(GfxRenderer::Orientation::Portrait);
 
-  APP_STATE.readerActivityLoadCount = 0;
+  ReaderBootGuard::clear();  // a clean exit: the next boot may resume this book
   APP_STATE.saveToFile();
 
   finalizeReadingStatsOnExit();

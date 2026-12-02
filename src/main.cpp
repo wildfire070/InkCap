@@ -149,6 +149,7 @@ inline esp_sleep_wakeup_cause_t esp_sleep_get_wakeup_cause() { return ESP_SLEEP_
 #include "util/Dictionary.h"
 #include "util/DictionaryRegistry.h"
 #include "util/FrontlightSchedule.h"
+#include "util/ReaderBootGuard.h"
 #include "util/ScreenshotUtil.h"
 #include "util/SleepWakePolicy.h"
 
@@ -2024,10 +2025,10 @@ void setup() {
     const auto homeRefreshMode = gpio.deviceIsX3() ? HalDisplay::FULL_REFRESH : HalDisplay::HALF_REFRESH;
     activityManager.goHome(HomeMenuItem::NONE, homeRefreshMode);
   } else if (APP_STATE.openEpubPath.empty() || !APP_STATE.lastSleepFromReader ||
-             mappedInputManager.isPressed(MappedInputManager::Button::Back) || APP_STATE.readerActivityLoadCount > 0 ||
+             mappedInputManager.isPressed(MappedInputManager::Button::Back) || ReaderBootGuard::armed() ||
              SETTINGS.wakeBootMode == CrossPointSettings::WAKE_BOOT_HOME) {
     // Boot to home screen if no book is open, last sleep was not from reader, back button is held, reader activity
-    // crashed (indicated by readerActivityLoadCount > 0), or the user has set Wake Destination to Home Screen
+    // crashed (indicated by ReaderBootGuard still armed), or the user has set Wake Destination to Home Screen
     // A splashless wake keeps the retained sleep frame on the panel for the
     // reader to repaint over. Landing on home instead, home has to clear it.
     if (resume == BootResume::SplashlessWake) HomeActivity::notePanelHoldsRetainedFrame();
@@ -2040,12 +2041,14 @@ void setup() {
                                      : HalDisplay::FAST_REFRESH;
     activityManager.goHome(HomeMenuItem::NONE, homeRefreshMode);
   } else {
-    // Clear app state to avoid getting into a boot loop if the epub doesn't load
-    const auto path = APP_STATE.openEpubPath;
-    APP_STATE.openEpubPath = "";
-    APP_STATE.readerActivityLoadCount++;
-    APP_STATE.saveToFile();
-    activityManager.goToReader(path, false, allowFastInitialReaderRefresh, false, quickResumeFrameVisible);
+    // Boot-loop guard: armed in RTC memory, cleared by the reader's clean exit (see
+    // ReaderBootGuard.h), so a book that takes the firmware down routes the next boot to
+    // Home instead of reopening it. Used to be clearing openEpubPath and bumping+saving
+    // readerActivityLoadCount here -- a state.json card write on every wake into a book,
+    // for protection ReaderBootGuard now gives with no disk I/O.
+    ReaderBootGuard::arm();
+    activityManager.goToReader(APP_STATE.openEpubPath, false, allowFastInitialReaderRefresh, false,
+                               quickResumeFrameVisible);
   }
 
   if (resume == BootResume::Silent || resume == BootResume::Network) {
