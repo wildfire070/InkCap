@@ -264,4 +264,177 @@ inline void blit(const uint8_t* bitmap, const int width, const int height, const
   }
 }
 
+// Two-plane variant of blitRows(): both planes share the glyph geometry and the per-chunk decode (word2()/bits1()),
+// so that part runs once; only the pen selection and the merge are separate per plane. `p.buffer` is unused here -
+// each plane writes through its own `bufferA`/`bufferB` instead, so the shared geometry can be expressed with one
+// Placement. The position/bounds check is geometry-only (shared); each plane's reversal and mergeRow() are
+// independently skipped when that plane has nothing to paint in this chunk, rather than gating the shared decode
+// on a union of both.
+inline void blitRowsPaired(const uint8_t* bitmap, const int width, const int height, const uint8_t bits,
+                           const uint16_t setBitsA, const uint16_t clearBitsA, uint8_t* const bufferA,
+                           const uint16_t setBitsB, const uint16_t clearBitsB, uint8_t* const bufferB,
+                           const Placement& p) {
+  const int bytes2 = (width * height + 3) / 4;
+  const Select setSelA = selectOf(setBitsA);
+  const Select clearSelA = selectOf(clearBitsA);
+  const Select setSelB = selectOf(setBitsB);
+  const Select clearSelB = selectOf(clearBitsB);
+  for (int gy = 0; gy < height; gy++) {
+    const int rowY = p.y + gy * p.dyY - p.originY;
+    if (static_cast<unsigned>(rowY) >= static_cast<unsigned>(p.rows)) continue;
+    uint8_t* const rowA = bufferA + rowY * p.stride;
+    uint8_t* const rowB = bufferB + rowY * p.stride;
+    const int rowStart = gy * width;
+    for (int gx = 0; gx < width; gx += 8) {
+      const int count = std::min(8, width - gx);
+      uint8_t set8A, clear8A, set8B, clear8B;
+      if (bits == 2) {
+        const uint32_t w = word2(bitmap, bytes2, rowStart + gx, count);
+        const uint32_t valid = valid2(count);
+        set8A = static_cast<uint8_t>(bitMatrix::gatherPairs(penFlags(w, valid, setSelA)));
+        clear8A = static_cast<uint8_t>(bitMatrix::gatherPairs(penFlags(w, valid, clearSelA)));
+        set8B = static_cast<uint8_t>(bitMatrix::gatherPairs(penFlags(w, valid, setSelB)));
+        clear8B = static_cast<uint8_t>(bitMatrix::gatherPairs(penFlags(w, valid, clearSelB)));
+      } else {
+        const uint8_t ink = bits1(bitmap, rowStart + gx, count);
+        const auto present = static_cast<uint8_t>(0xFF << (8 - count));
+        set8A = pen1(ink, present, setBitsA);
+        clear8A = pen1(ink, present, clearBitsA);
+        set8B = pen1(ink, present, setBitsB);
+        clear8B = pen1(ink, present, clearBitsB);
+      }
+      int pos;
+      if (p.dxX > 0) {
+        pos = p.x + gx;
+      } else {
+        // The chunk's last pixel is its leftmost physical one: reverse each plane's flags independently.
+        pos = p.x - (gx + count - 1);
+        if ((set8A | clear8A) != 0) {
+          set8A = bitMatrix::reverse8(static_cast<uint8_t>(set8A >> (8 - count)));
+          clear8A = bitMatrix::reverse8(static_cast<uint8_t>(clear8A >> (8 - count)));
+        }
+        if ((set8B | clear8B) != 0) {
+          set8B = bitMatrix::reverse8(static_cast<uint8_t>(set8B >> (8 - count)));
+          clear8B = bitMatrix::reverse8(static_cast<uint8_t>(clear8B >> (8 - count)));
+        }
+      }
+      if (pos + count <= 0 || pos >= p.width) continue;
+      if ((set8A | clear8A) != 0) mergeRow(rowA, pos, set8A, clear8A, p.stride);
+      if ((set8B | clear8B) != 0) mergeRow(rowB, pos, set8B, clear8B, p.stride);
+    }
+  }
+}
+
+// Two-plane variant of blitColumns(): the glyph decode (word2() rows / bits1() ink) and the geometry are shared;
+// pen selection, transpose and merge run separately per plane. The all-white early exit before gatherPairs() has to
+// become a union across both planes (skip only when NEITHER plane would paint white), since the shared decode must
+// still happen either way - see blitColumns() for the single-plane form this mirrors.
+inline void blitColumnsPaired(const uint8_t* bitmap, const int width, const int height, const uint8_t bits,
+                              const uint16_t setBitsA, const uint16_t clearBitsA, uint8_t* const bufferA,
+                              const uint16_t setBitsB, const uint16_t clearBitsB, uint8_t* const bufferB,
+                              const Placement& p) {
+  const int bytes2 = (width * height + 3) / 4;
+  const Select setSelA = selectOf(setBitsA);
+  const Select clearSelA = selectOf(clearBitsA);
+  const Select setSelB = selectOf(setBitsB);
+  const Select clearSelB = selectOf(clearBitsB);
+  const bool wantSetA = setSelA.any();
+  const bool wantClearA = clearSelA.any();
+  const bool wantSetB = setSelB.any();
+  const bool wantClearB = clearSelB.any();
+  for (int gy = 0; gy < height; gy += 8) {
+    const int count = std::min(8, height - gy);
+    const int pos = p.dyX > 0 ? p.x + gy : p.x - (gy + count - 1);
+    if (pos + count <= 0 || pos >= p.width) continue;
+    for (int gx = 0; gx < width; gx += 8) {
+      const int cols = std::min(8, width - gx);
+      uint32_t hiSA = 0, loSA = 0, hiCA = 0, loCA = 0;
+      uint32_t hiSB = 0, loSB = 0, hiCB = 0, loCB = 0;
+      if (bits == 2) {
+        uint32_t words[8] = {};
+        uint32_t valid[8] = {};
+        uint32_t any = 0;
+        const uint32_t rowValid = valid2(cols);
+        int pix = gy * width + gx;
+        for (int r = 0; r < count; r++, pix += width) {
+          const int slot = p.dyX > 0 ? r : count - 1 - r;
+          words[slot] = word2(bitmap, bytes2, pix, cols);
+          valid[slot] = rowValid;
+          any |= words[slot];
+        }
+        if (any == 0 && !setSelA.v[0] && !clearSelA.v[0] && !setSelB.v[0] && !clearSelB.v[0]) continue;
+        uint32_t pairSA[4], pairCA[4], pairSB[4], pairCB[4];
+        for (int i = 0; i < 4; i++) {
+          const uint32_t w = (words[2 * i] << 16) | words[2 * i + 1];
+          const uint32_t v = (valid[2 * i] << 16) | valid[2 * i + 1];
+          pairSA[i] = wantSetA ? bitMatrix::gatherPairs(penFlags(w, v, setSelA)) : 0;
+          pairCA[i] = wantClearA ? bitMatrix::gatherPairs(penFlags(w, v, clearSelA)) : 0;
+          pairSB[i] = wantSetB ? bitMatrix::gatherPairs(penFlags(w, v, setSelB)) : 0;
+          pairCB[i] = wantClearB ? bitMatrix::gatherPairs(penFlags(w, v, clearSelB)) : 0;
+        }
+        hiSA = bitMatrix::rowsFromPairs(pairSA[0], pairSA[1]);
+        loSA = bitMatrix::rowsFromPairs(pairSA[2], pairSA[3]);
+        hiCA = bitMatrix::rowsFromPairs(pairCA[0], pairCA[1]);
+        loCA = bitMatrix::rowsFromPairs(pairCA[2], pairCA[3]);
+        hiSB = bitMatrix::rowsFromPairs(pairSB[0], pairSB[1]);
+        loSB = bitMatrix::rowsFromPairs(pairSB[2], pairSB[3]);
+        hiCB = bitMatrix::rowsFromPairs(pairCB[0], pairCB[1]);
+        loCB = bitMatrix::rowsFromPairs(pairCB[2], pairCB[3]);
+      } else {
+        const auto present = static_cast<uint8_t>(0xFF << (8 - cols));
+        int bit = gy * width + gx;
+        for (int r = 0; r < count; r++, bit += width) {
+          const int slot = p.dyX > 0 ? r : count - 1 - r;
+          const uint8_t ink = bits1(bitmap, bit, cols);
+          const uint32_t sA = pen1(ink, present, setBitsA);
+          const uint32_t cA = pen1(ink, present, clearBitsA);
+          const uint32_t sB = pen1(ink, present, setBitsB);
+          const uint32_t cB = pen1(ink, present, clearBitsB);
+          if (slot < 4) {
+            hiSA |= sA << (24 - 8 * slot);
+            hiCA |= cA << (24 - 8 * slot);
+            hiSB |= sB << (24 - 8 * slot);
+            hiCB |= cB << (24 - 8 * slot);
+          } else {
+            loSA |= sA << (56 - 8 * slot);
+            loCA |= cA << (56 - 8 * slot);
+            loSB |= sB << (56 - 8 * slot);
+            loCB |= cB << (56 - 8 * slot);
+          }
+        }
+      }
+      if ((hiSA | loSA | hiCA | loCA | hiSB | loSB | hiCB | loCB) == 0) continue;
+      bitMatrix::transpose(hiSA, loSA);
+      bitMatrix::transpose(hiCA, loCA);
+      bitMatrix::transpose(hiSB, loSB);
+      bitMatrix::transpose(hiCB, loCB);
+      for (int k = 0; k < cols; k++) {
+        const uint8_t sbA = bitMatrix::byteAt(hiSA, loSA, k);
+        const uint8_t cbA = bitMatrix::byteAt(hiCA, loCA, k);
+        const uint8_t sbB = bitMatrix::byteAt(hiSB, loSB, k);
+        const uint8_t cbB = bitMatrix::byteAt(hiCB, loCB, k);
+        if ((sbA | cbA | sbB | cbB) == 0) continue;
+        const int rowY = p.y + (gx + k) * p.dxY - p.originY;
+        if (static_cast<unsigned>(rowY) >= static_cast<unsigned>(p.rows)) continue;
+        if ((sbA | cbA) != 0) mergeRow(bufferA + rowY * p.stride, pos, sbA, cbA, p.stride);
+        if ((sbB | cbB) != 0) mergeRow(bufferB + rowY * p.stride, pos, sbB, cbB, p.stride);
+      }
+    }
+  }
+}
+
+// Draw a whole 1-bit or 2-bit glyph into two framebuffer planes at once (the grayscale LSB/MSB pair), each with its
+// own pen. Shares the glyph decode between both planes; see blitRowsPaired()/blitColumnsPaired(). `p.buffer` is
+// ignored - the two planes write through `bufferA`/`bufferB` instead.
+inline void blitPaired(const uint8_t* bitmap, const int width, const int height, const uint8_t bits,
+                       const uint16_t setBitsA, const uint16_t clearBitsA, uint8_t* const bufferA,
+                       const uint16_t setBitsB, const uint16_t clearBitsB, uint8_t* const bufferB,
+                       const Placement& p) {
+  if (p.dxX != 0) {
+    blitRowsPaired(bitmap, width, height, bits, setBitsA, clearBitsA, bufferA, setBitsB, clearBitsB, bufferB, p);
+  } else {
+    blitColumnsPaired(bitmap, width, height, bits, setBitsA, clearBitsA, bufferA, setBitsB, clearBitsB, bufferB, p);
+  }
+}
+
 }  // namespace glyphBlit

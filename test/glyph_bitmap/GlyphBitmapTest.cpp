@@ -353,20 +353,36 @@ TEST(GlyphBitmap, PairedOverlayMatchesSeparatePlanesAcrossOrientationDarknessAnd
     for (const bool twoBit : {false, true}) {
       for (const bool black : {false, true}) {
         for (uint8_t darkness = 0; darkness <= 2; ++darkness) {
-          std::array<uint8_t, 16 * 3> low{}, high{};
-          low.fill(0xa5);
-          high.fill(0x5a);
-          auto pairedLow = low;
-          auto pairedHigh = high;
-          const glyphBitmap::Clip clip{1, 0, 5, 3};
-          glyphBitmap::Target target{low.data(), 24, 3, 0, 16, frame};
-          glyphBitmap::draw(bitmap, width, height, twoBit, Plane::GrayLSB, black, target, clip, false, darkness);
-          target.buffer = high.data();
-          glyphBitmap::draw(bitmap, width, height, twoBit, Plane::GrayMSB, black, target, clip, false, darkness);
-          target.buffer = pairedLow.data();
-          glyphBitmap::drawGrayPair(bitmap, width, height, twoBit, black, target, pairedHigh.data(), clip, darkness);
-          EXPECT_EQ(pairedLow, low);
-          EXPECT_EQ(pairedHigh, high);
+          // {1, 0, 5, 3} clips off the glyph's first column (always the scalar path); {0, 0, 5, 3} is the glyph's
+          // full extent, which drawGrayPair()'s byte-blit fast path takes - exercised here against the
+          // "two separate single-plane draws" ground truth, and below against drawGrayPairScalarOnly() directly.
+          for (const glyphBitmap::Clip clip : {glyphBitmap::Clip{1, 0, 5, 3}, glyphBitmap::Clip{0, 0, 5, 3}}) {
+            std::array<uint8_t, 16 * 3> low{}, high{};
+            low.fill(0xa5);
+            high.fill(0x5a);
+            auto pairedLow = low;
+            auto pairedHigh = high;
+            auto scalarLow = low;
+            auto scalarHigh = high;
+            glyphBitmap::Target target{low.data(), 24, 3, 0, 16, frame};
+            glyphBitmap::draw(bitmap, width, height, twoBit, Plane::GrayLSB, black, target, clip, false, darkness);
+            target.buffer = high.data();
+            glyphBitmap::draw(bitmap, width, height, twoBit, Plane::GrayMSB, black, target, clip, false, darkness);
+            target.buffer = pairedLow.data();
+            glyphBitmap::drawGrayPair(bitmap, width, height, twoBit, black, target, pairedHigh.data(), clip,
+                                      darkness);
+            EXPECT_EQ(pairedLow, low);
+            EXPECT_EQ(pairedHigh, high);
+
+            // The fast path (just exercised above when clip == {0, 0, 5, 3}) must also agree with the same API
+            // forced onto the scalar loop, not just with the ground truth - the direct differential GlyphBitmap's
+            // single-plane byte-blit already uses (see drawScalarOnly() above).
+            target.buffer = scalarLow.data();
+            glyphBitmap::drawGrayPairScalarOnly(bitmap, width, height, twoBit, black, target, scalarHigh.data(), clip,
+                                                darkness);
+            EXPECT_EQ(scalarLow, pairedLow);
+            EXPECT_EQ(scalarHigh, pairedHigh);
+          }
         }
       }
     }
