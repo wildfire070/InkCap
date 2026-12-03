@@ -3,12 +3,20 @@
 #include <algorithm>
 #include <cstdint>
 
+#include "GlyphBlit.h"
 #include "TextDarkness.h"
 
 // Glyph rasterizer that resolves orientation, clipping and framebuffer
 // addressing once per glyph instead of once per pixel. It has no dependency
 // on GfxRenderer so it can be unit-tested on the host.
 namespace glyphBitmap {
+
+// Draw a whole, unclipped 1- or 2-bit glyph eight pixels at a time (GlyphBlit.h) instead of one read-modify-write
+// per pixel. Left on so the fast path is exercised by default; undefine (or set to 0) to force every glyph back
+// onto the scalar loop below, e.g. while bisecting a rendering regression.
+#ifndef GLYPHBITMAP_USE_BYTE_BLIT
+#define GLYPHBITMAP_USE_BYTE_BLIT 1
+#endif
 
 // Framebuffer plane a glyph is painted into.
 enum class Plane : uint8_t { BW, GrayLSB, GrayMSB };
@@ -133,7 +141,7 @@ inline InkPaint inkPaint(bool twoBit, Plane plane, bool state, bool absolute, ui
 // Absolute gray planes replace nonzero coverage with the complete shade;
 // zero coverage leaves the seeded background untouched.
 // Clipping happens before pixel decoding, so fully hidden glyphs cost nothing.
-template <bool Paired>
+template <bool Paired, bool AllowByteBlit = true>
 inline void drawImpl(const uint8_t* bitmap, int width, int height, bool twoBit, Plane plane, bool state,
                  const Target& target, Clip clip, bool absolute, uint8_t darkness, uint8_t* msb) {
   const auto [levels, clearLevels] = inkPaint(twoBit, plane, state, absolute, darkness);
@@ -151,6 +159,31 @@ inline void drawImpl(const uint8_t* bitmap, int width, int height, bool twoBit, 
   clip.bottom = std::min(clip.bottom, height);
   clipToRect(target.frame, 0, target.originY, target.width, target.originY + target.rows, clip);
   if (clip.left >= clip.right || clip.top >= clip.bottom) return;
+
+#if GLYPHBITMAP_USE_BYTE_BLIT
+  // A whole glyph that the logical clip, the panel width and the strip band
+  // all leave fully intact (the common case for body text) is drawn eight
+  // pixels at a time instead of one read-modify-write per pixel. Checking
+  // against the clip computed above, not the caller's original clip
+  // argument, is what keeps this band-aware: a glyph that is logically
+  // unclipped but falls partly outside the current strip band has already
+  // been narrowed by clipToRect() just above and takes the scalar path.
+  // Paired (grayscale overlay) glyphs are not covered yet. AllowByteBlit is
+  // a test-only escape hatch (see drawScalarOnly() below) for a direct
+  // differential check against the scalar loop; production callers never
+  // set it false.
+  if constexpr (!Paired && AllowByteBlit) {
+    if (clip.left == 0 && clip.top == 0 && clip.right == width && clip.bottom == height) {
+      const auto setBits = static_cast<uint8_t>(levels & static_cast<uint8_t>(~clearLevels) & 0x0Fu);
+      const auto clearBits = static_cast<uint8_t>(levels & clearLevels & 0x0Fu);
+      const glyphBlit::Placement placement{target.buffer,    target.width,     target.stride,    target.originY,
+                                           target.rows,      target.frame.x,   target.frame.y,   target.frame.dxX,
+                                           target.frame.dxY, target.frame.dyX, target.frame.dyY};
+      glyphBlit::blit(bitmap, width, height, twoBit ? 2 : 1, setBits, clearBits, placement);
+      return;
+    }
+  }
+#endif
 
   // Walk the framebuffer as a flat bit index. One glyph column advances
   // stepX bits and one glyph row advances stepY bits; each is +/-1 for the
@@ -202,6 +235,15 @@ inline void draw(const uint8_t* bitmap, int width, int height, bool twoBit, Plan
 inline void drawGrayPair(const uint8_t* bitmap, int width, int height, bool twoBit, bool state,
                          const Target& lsb, uint8_t* msb, Clip clip, uint8_t darkness) {
   drawImpl<true>(bitmap, width, height, twoBit, Plane::GrayLSB, state, lsb, clip, false, darkness, msb);
+}
+
+// Test-only: forces the per-pixel scalar loop even for a whole, unclipped
+// glyph that draw() would otherwise hand to glyphBlit::blit(). Never called
+// from firmware code; exists so a host test can assert the two paths agree
+// pixel-for-pixel, not just that each separately matches an oracle.
+inline void drawScalarOnly(const uint8_t* bitmap, int width, int height, bool twoBit, Plane plane, bool state,
+                           const Target& target, Clip clip, bool absolute = false, uint8_t darkness = 0) {
+  drawImpl<false, false>(bitmap, width, height, twoBit, plane, state, target, clip, absolute, darkness, nullptr);
 }
 
 }  // namespace glyphBitmap
