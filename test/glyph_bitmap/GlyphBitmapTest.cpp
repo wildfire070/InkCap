@@ -99,10 +99,21 @@ void compare(int orientation, int rotation, bool twoBit, Plane plane, bool state
   const auto [px, py] = physical(orientation, x, y);
   const auto [xx, xy] = physical(orientation, x + dxX, y + dxY);
   const auto [yx, yy] = physical(orientation, x + dyX, y + dyY);
-  const glyphBitmap::Target target{
-      actual.data() + 16, PANEL_WIDTH, STRIDE, originY, rows, {px, py, xx - px, xy - py, yx - px, yy - py}};
+  const glyphBitmap::Frame frame{px, py, xx - px, xy - py, yx - px, yy - py};
+  const glyphBitmap::Target target{actual.data() + 16, PANEL_WIDTH, STRIDE, originY, rows, frame};
   glyphBitmap::draw(bitmap.data(), width, height, twoBit, plane, state, target, local, absolute, darkness);
   EXPECT_EQ(expected, actual);
+
+  // The byte-blit fast path (GlyphBlit.h) must agree with the scalar loop it
+  // replaces for a whole, unclipped glyph, not just with the oracle above.
+  // Starts from the same clean background `actual` did, not from `expected`
+  // (which already has the oracle's paint baked in by this point).
+  std::vector<uint8_t> scalarOnly(rows * STRIDE + 32);
+  for (size_t i = 0; i < scalarOnly.size(); ++i) scalarOnly[i] = static_cast<uint8_t>(i * 53 + 0xa5);
+  const glyphBitmap::Target scalarTarget{scalarOnly.data() + 16, PANEL_WIDTH, STRIDE, originY, rows, frame};
+  glyphBitmap::drawScalarOnly(bitmap.data(), width, height, twoBit, plane, state, scalarTarget, local, absolute,
+                              darkness);
+  EXPECT_EQ(scalarOnly, actual);
 }
 }  // namespace
 
