@@ -168,18 +168,27 @@ inline void drawImpl(const uint8_t* bitmap, int width, int height, bool twoBit, 
   // argument, is what keeps this band-aware: a glyph that is logically
   // unclipped but falls partly outside the current strip band has already
   // been narrowed by clipToRect() just above and takes the scalar path.
-  // Paired (grayscale overlay) glyphs are not covered yet. AllowByteBlit is
-  // a test-only escape hatch (see drawScalarOnly() below) for a direct
+  // Paired (grayscale overlay) glyphs share this same fast path: both
+  // planes' pens are derived here and the shared decode happens once inside
+  // glyphBlit::blitPaired(). AllowByteBlit is a test-only escape hatch (see
+  // drawScalarOnly() / drawGrayPairScalarOnly() below) for a direct
   // differential check against the scalar loop; production callers never
   // set it false.
-  if constexpr (!Paired && AllowByteBlit) {
+  if constexpr (AllowByteBlit) {
     if (clip.left == 0 && clip.top == 0 && clip.right == width && clip.bottom == height) {
       const auto setBits = static_cast<uint8_t>(levels & static_cast<uint8_t>(~clearLevels) & 0x0Fu);
       const auto clearBits = static_cast<uint8_t>(levels & clearLevels & 0x0Fu);
       const glyphBlit::Placement placement{target.buffer,    target.width,     target.stride,    target.originY,
                                            target.rows,      target.frame.x,   target.frame.y,   target.frame.dxX,
                                            target.frame.dxY, target.frame.dyX, target.frame.dyY};
-      glyphBlit::blit(bitmap, width, height, twoBit ? 2 : 1, setBits, clearBits, placement);
+      if constexpr (Paired) {
+        const auto setBitsB = static_cast<uint8_t>(second.levels & static_cast<uint8_t>(~second.clearLevels) & 0x0Fu);
+        const auto clearBitsB = static_cast<uint8_t>(second.levels & second.clearLevels & 0x0Fu);
+        glyphBlit::blitPaired(bitmap, width, height, twoBit ? 2 : 1, setBits, clearBits, target.buffer, setBitsB,
+                              clearBitsB, msb, placement);
+      } else {
+        glyphBlit::blit(bitmap, width, height, twoBit ? 2 : 1, setBits, clearBits, placement);
+      }
       return;
     }
   }
@@ -244,6 +253,14 @@ inline void drawGrayPair(const uint8_t* bitmap, int width, int height, bool twoB
 inline void drawScalarOnly(const uint8_t* bitmap, int width, int height, bool twoBit, Plane plane, bool state,
                            const Target& target, Clip clip, bool absolute = false, uint8_t darkness = 0) {
   drawImpl<false, false>(bitmap, width, height, twoBit, plane, state, target, clip, absolute, darkness, nullptr);
+}
+
+// Test-only: the drawGrayPair() counterpart to drawScalarOnly() - forces the per-pixel scalar loop for the paired
+// (grayscale overlay) draw so a host test can assert the byte-blit fast path and the scalar loop agree pixel-for-
+// pixel on both planes. Never called from firmware code.
+inline void drawGrayPairScalarOnly(const uint8_t* bitmap, int width, int height, bool twoBit, bool state,
+                                   const Target& lsb, uint8_t* msb, Clip clip, uint8_t darkness) {
+  drawImpl<true, false>(bitmap, width, height, twoBit, Plane::GrayLSB, state, lsb, clip, false, darkness, msb);
 }
 
 }  // namespace glyphBitmap
