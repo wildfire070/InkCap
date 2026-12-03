@@ -174,10 +174,13 @@ void HalGPIO::begin(const bool deferTouch) {
   }
 #endif
   inputMgr.begin(deferTouch);
-  InputWake::begin();
+  InputWake::begin(deferTouch);
 }
 
-void HalGPIO::beginTouch() { inputMgr.beginTouch(); }
+void HalGPIO::beginTouch() {
+  inputMgr.beginTouch();
+  InputWake::beginTouchWake();
+}
 
 bool HalGPIO::waitForInput(const uint32_t timeoutMs) { return InputWake::wait(timeoutMs, inputMgr); }
 void HalGPIO::startButtonCapture() { InputWake::startCapture(); }

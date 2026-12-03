@@ -2451,8 +2451,13 @@ void loop() {
 #if CROSSINK_APP_CAP_TOUCH
   // Deferred touch bring-up (see gpio.begin(deferTouch) in setup()): the first
   // activity has entered and kicked its first render, so the controller's
-  // fixed waits now run under the page instead of in front of it. Touch
-  // reports nothing until this returns; buttons work throughout.
+  // fixed waits now run under the page instead of in front of it. hasTouch()
+  // stays true for the whole window (InputManager::touchInitPending_), so a
+  // concurrent render task's touch-affordance layout isn't told otherwise;
+  // real touch points only start arriving once this returns. Also registers
+  // the GT911 wake pin (InputWake::beginTouchWake()), deferred along with it
+  // so the ANYEDGE interrupt isn't attached while beginTouch()'s own reset
+  // dance is still toggling that same pin.
   {
     static bool touchStarted = false;
     if (!touchStarted) {
