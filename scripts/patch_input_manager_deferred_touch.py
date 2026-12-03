@@ -15,6 +15,17 @@ applied here, at build time, rather than as a submodule commit, so the
 freeink-sdk pin can stay on a real, fetchable upstream commit; see
 ~/.claude/CLAUDE.md's "Patching freeink-sdk at build time" entry for why and
 for the general pattern this follows.
+
+Also closes the race this split would otherwise open: hasTouch() is dynamic
+(touchDataEnabled flips true only once the real probe finishes), not a
+static "this board has touch" check, and is read throughout the app for
+touch-affordance layout decisions. Without touchInitPending_, a render that
+happens to run during the deferred window (before the real beginTouch() on
+the main task returns) would see hasTouch() == false on a board that does
+have touch. touchInitPending_ is set once beginTouchBus() confirms a real
+controller is present and cleared, via an RAII guard, however beginTouch()
+later exits -- so hasTouch() stays true for the whole deferred window, the
+same way gslInitRunning already does for the EEGO A4's own async bring-up.
 """
 
 from pathlib import Path
@@ -184,6 +195,10 @@ void InputManager::beginTouchBus() {{
 #if FREEINK_CAP_TOUCH
   const auto& t = BoardConfig::ACTIVE.touch;
   if (t.controller == BoardConfig::TouchController::None) return;
+  // hasTouch() reads this while the real probe is still deferred, so a render
+  // that lands during the window sees "has touch, still arriving" rather than
+  // "no touch" -- cleared by beginTouch()'s own RAII guard however it exits.
+  touchInitPending_ = true;
   // GT911 (X4 Pro): the rail is active-low GPIO2; drive it now so the controller
   // powers up while the rest of boot runs, and beginTouch()'s 50ms wait is spent.
   if (t.controller == BoardConfig::TouchController::Gt911 && t.powerEnable >= 0) {{
@@ -229,6 +244,65 @@ TMA525C_WIRE_PATCHED = f"""  if (t.irq >= 0) pinMode(t.irq, INPUT_PULLUP);  // a
   Wire.setTimeOut(10);
 """
 
+HEADER_FIELD_MARKER = "// InkCap: deferTouch -- set by beginTouchBus(), cleared by beginTouch()."
+HEADER_FIELD_ORIGINAL = """  bool touchDataEnabled = false;         // I2C up, controller present
+  bool touchWakeIrqUsable = false;       // INT held in a level mode (touchWakeIrqPin)
+"""
+HEADER_FIELD_PATCHED = f"""  bool touchDataEnabled = false;         // I2C up, controller present
+  {HEADER_FIELD_MARKER}
+  bool touchInitPending_ = false;        // deferTouch: bring-up started, hasTouch() stays true
+  bool touchWakeIrqUsable = false;       // INT held in a level mode (touchWakeIrqPin)
+"""
+
+BEGIN_TOUCH_GUARD_MARKER = "// InkCap: clears touchInitPending_ however beginTouch() exits."
+BEGIN_TOUCH_GUARD_ORIGINAL = """void InputManager::beginTouch() {
+#if FREEINK_CAP_TOUCH
+  const auto& t = BoardConfig::ACTIVE.touch;
+  if (t.controller == BoardConfig::TouchController::None) {
+    return;
+  }
+"""
+BEGIN_TOUCH_GUARD_PATCHED = f"""void InputManager::beginTouch() {{
+#if FREEINK_CAP_TOUCH
+  {BEGIN_TOUCH_GUARD_MARKER} A deferred
+  // begin(deferTouch=true) left touchInitPending_ set so hasTouch() stayed
+  // true for the window; this clears it on every return path below, even
+  // one taken before any driver actually begins (e.g. None/compiled-out).
+  struct ClearTouchInitPendingOnReturn {{
+    InputManager* self;
+    ~ClearTouchInitPendingOnReturn() {{ self->touchInitPending_ = false; }}
+  }} clearTouchInitPendingOnReturn_{{this}};
+  const auto& t = BoardConfig::ACTIVE.touch;
+  if (t.controller == BoardConfig::TouchController::None) {{
+    return;
+  }}
+"""
+
+HAS_TOUCH_MARKER = "// InkCap: deferTouch -- touchInitPending_ keeps this true during bring-up."
+HAS_TOUCH_ORIGINAL = """bool InputManager::hasTouch() const {
+#if FREEINK_CAP_TOUCH
+  // The EEGO A4's controller boots in a background task. The board still has
+  // touch while that runs, so a screen laid out during boot must not be told
+  // otherwise; points only start arriving once the boot finishes.
+  return touchDataEnabled || __atomic_load_n(&gslInitRunning, __ATOMIC_ACQUIRE);
+#else
+  return false;  // touch code not compiled in (FREEINK_CAP_TOUCH=0)
+#endif
+}
+"""
+HAS_TOUCH_PATCHED = f"""bool InputManager::hasTouch() const {{
+#if FREEINK_CAP_TOUCH
+  // The EEGO A4's controller boots in a background task. The board still has
+  // touch while that runs, so a screen laid out during boot must not be told
+  // otherwise; points only start arriving once the boot finishes.
+  {HAS_TOUCH_MARKER}
+  return touchDataEnabled || touchInitPending_ || __atomic_load_n(&gslInitRunning, __ATOMIC_ACQUIRE);
+#else
+  return false;  // touch code not compiled in (FREEINK_CAP_TOUCH=0)
+#endif
+}}
+"""
+
 
 def _apply(text: str, path: Path, marker: str, original: str, patched: str, label: str) -> str:
     if marker in text:
@@ -260,6 +334,7 @@ def patch_input_manager_deferred_touch() -> None:
         [
             (HEADER_PUBLIC_MARKER, HEADER_PUBLIC_ORIGINAL, HEADER_PUBLIC_PATCHED, "InputManager.h public section"),
             (HEADER_PRIVATE_MARKER, HEADER_PRIVATE_ORIGINAL, HEADER_PRIVATE_PATCHED, "InputManager.h private section"),
+            (HEADER_FIELD_MARKER, HEADER_FIELD_ORIGINAL, HEADER_FIELD_PATCHED, "InputManager.h touchInitPending_ field"),
         ],
     )
     source_changed = _patch_file(
@@ -274,6 +349,8 @@ def patch_input_manager_deferred_touch() -> None:
             (GT911_WIRE_MARKER, GT911_WIRE_ORIGINAL, GT911_WIRE_PATCHED, "beginGt911() Wire.begin()"),
             (TMA525C_WIRE_MARKER, TMA525C_WIRE_ORIGINAL, TMA525C_WIRE_PATCHED, "beginTma525c() Wire.begin()"),
             (BEGIN_FN_MARKER, BEGIN_FN_ORIGINAL, BEGIN_FN_PATCHED, "InputManager::begin()"),
+            (BEGIN_TOUCH_GUARD_MARKER, BEGIN_TOUCH_GUARD_ORIGINAL, BEGIN_TOUCH_GUARD_PATCHED, "beginTouch() RAII guard"),
+            (HAS_TOUCH_MARKER, HAS_TOUCH_ORIGINAL, HAS_TOUCH_PATCHED, "hasTouch()"),
         ],
     )
     if header_changed or source_changed:

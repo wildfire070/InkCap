@@ -149,7 +149,7 @@ void captureButtons(void*) {
 }
 }  // namespace
 
-bool InputWake::begin() {
+bool InputWake::begin(const bool deferTouchWake) {
   if (wakePins != 0) return true;
   const auto& board = BoardConfig::ACTIVE;
   if (wakeSignal == nullptr) wakeSignal = xSemaphoreCreateBinaryStatic(&wakeStorage);
@@ -187,11 +187,29 @@ bool InputWake::begin() {
       return false;
     }
   }
-  if (board.touch.controller == BoardConfig::TouchController::Gt911 && !addWakePin(board.touch.irq)) {
+  // Deferred: InputManager::beginTouch()'s own reset dance still has to drive
+  // this pin as an output and toggle it, after this returns -- attaching an
+  // ANYEDGE interrupt first would fire on that self-driven toggling, not just
+  // real touch edges. beginTouchWake() registers it once that dance is done.
+  if (!deferTouchWake && board.touch.controller == BoardConfig::TouchController::Gt911 &&
+      !addWakePin(board.touch.irq)) {
     removeWakePins();
     return false;
   }
   return wakePins != 0;
+}
+
+bool InputWake::beginTouchWake() {
+  const auto& board = BoardConfig::ACTIVE;
+  if (board.touch.controller != BoardConfig::TouchController::Gt911) return true;
+  if (wakeSignal == nullptr) return false;  // begin() never ran, or failed outright
+  // addWakePin() is itself idempotent (checks wakePins' own bit first), so this
+  // is also safe to call after a non-deferred begin() already registered it.
+  if (!addWakePin(board.touch.irq)) {
+    LOG_ERR("INPUT", "Could not register GT911 touch wake pin; button wake stays active");
+    return false;
+  }
+  return true;
 }
 
 bool InputWake::wait(const uint32_t timeoutMs, InputManager& input) {
@@ -308,7 +326,8 @@ void InputWake::setSharedConfirmPowerShortPressEmitsPower(bool enabled) {
 }
 
 #else
-bool InputWake::begin() { return false; }
+bool InputWake::begin(bool) { return false; }
+bool InputWake::beginTouchWake() { return false; }
 bool InputWake::wait(const uint32_t timeoutMs, InputManager&) {
   delay(timeoutMs);
   return false;
