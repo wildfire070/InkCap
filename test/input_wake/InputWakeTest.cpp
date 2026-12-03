@@ -42,6 +42,25 @@ int main(int argc, char** argv) {
     if (board.touch.controller != BoardConfig::TouchController::Gt911) return 0;
     failAttachPin = board.touch.irq;
   }
+  if (strcmp(scenario, "deferred-touch-wake") == 0) {
+    // InputManager::begin(deferTouch) splits touch bring-up the same way;
+    // this is the matching split on the wake-registration side -- the GT911
+    // IRQ pin must not be attached until beginTouchWake() runs, after the
+    // real bring-up's reset dance has finished toggling that same pin.
+    if (board.touch.controller != BoardConfig::TouchController::Gt911) return 0;
+    assert(InputWake::begin(/*deferTouchWake=*/true));
+    assert(!wakeHandlers[board.touch.irq].handler);
+    edge(board.touch.irq);  // No ISR attached yet; a safe no-op, not a latched edge.
+    assert(!InputWake::hasPendingEdge());
+    assert(InputWake::beginTouchWake());
+    assert(wakeHandlers[board.touch.irq].handler);
+    edge(board.touch.irq);
+    assert(InputWake::hasPendingEdge());
+    assert(wait(50));
+    assert(!InputWake::hasPendingEdge());
+    assert(InputWake::beginTouchWake());  // Idempotent once already registered.
+    return 0;
+  }
   if (strcmp(scenario, "other-touch-controller") == 0) {
     if (board.touch.irq < 0) return 0;
     BoardConfig::ACTIVE.touch.controller = BoardConfig::TouchController::Cst816s;
