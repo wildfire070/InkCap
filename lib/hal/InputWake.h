@@ -14,8 +14,20 @@ class InputWake {
  public:
   // Digital and shared buttons, plus toggle switches. GT911's IRQ wakes touch; other
   // touch backends retain their existing IRQ ownership and periodic polling.
+  // deferTouchWake: the touch controller's own bring-up is itself deferred (see
+  // InputManager::begin(deferTouch)), so its IRQ pin hasn't been through its
+  // final reset-dance pinMode transitions yet -- skip registering it as a wake
+  // source here and call beginTouchWake() once that real bring-up completes,
+  // so the ANYEDGE interrupt is never attached while the pin is still being
+  // toggled as an output mid-probe.
   // Failure leaves wait() using its timed polling fallback.
-  static bool begin();
+  static bool begin(bool deferTouchWake = false);
+
+  // The GT911 touch-wake registration begin(deferTouchWake=true) skipped. Call
+  // once, after the real touch bring-up (InputManager::beginTouch(), via
+  // HalGPIO::beginTouch()) returns. A no-op (returns true) on a board with no
+  // GT911 touch wake to register, or if it's already registered.
+  static bool beginTouchWake();
 
   // Wait at most timeoutMs, returning true if an input line changed. Changes
   // before the wait remain latched, including between update() and wait().
