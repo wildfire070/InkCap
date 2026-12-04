@@ -5,9 +5,12 @@ const path = require('node:path');
 const vm = require('node:vm');
 const source = fs.readFileSync(path.join(__dirname, '../../web/pages/files.js'), 'utf8');
 const uploader = source.slice(source.indexOf('function uploadFileWebSocket('), source.indexOf('// Upload file via HTTP'));
-const catchStart = source.indexOf('if (useWebSocket && error.message === "WebSocket connection failed")');
-const fallback = source.slice(catchStart, source.indexOf('\n    }\n  }', catchStart));
-assert.ok(catchStart >= 0);
+const guardStart = source.indexOf('if (operationCancelled || error.message !== "WebSocket connection failed") throw error;');
+assert.ok(guardStart >= 0);
+const fallbackStart = source.indexOf('\n', guardStart) + 1;
+const fallbackEnd = source.indexOf('await uploadFileHTTP(file, onProgress, null, null);', fallbackStart) +
+  'await uploadFileHTTP(file, onProgress, null, null);'.length;
+const fallback = source.slice(fallbackStart, fallbackEnd) + '\nonComplete();';
 let active = 0;
 const sockets = [];
 class Socket {
@@ -32,6 +35,10 @@ const state = {
   console: {log() {}, error() {}},
   setTimeout: callback => queueMicrotask(callback),
   useWebSocket: true,
+  operationCancelled: false,
+  methodText: '', stageText: 'Uploading', currentIndex: 0,
+  files: [{name: 'test.epub'}],
+  progressText: {textContent: ''},
   httpUploads: 0, completed: 0,
   file: {name: 'test.epub', size: 7, slice: (a, b) => ({arrayBuffer: async () => new ArrayBuffer(b-a)})},
   onProgress() {},
