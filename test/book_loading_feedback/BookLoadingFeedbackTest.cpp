@@ -1,3 +1,5 @@
+#include <Arduino.h>
+
 #include <cassert>
 
 #include "BookLoadingFeedback.h"
@@ -11,6 +13,10 @@ int main() {
   assert(!feedback.showIfPending(renderer));  // Direct reader construction is quiet.
 
   feedback.start();
+  assert(!feedback.showIfPending(renderer));  // The normal open path is quiet until due.
+  testMillis += 299;
+  assert(!feedback.showIfPending(renderer));
+  ++testMillis;
   renderer.available = false;
   assert(!feedback.showIfPending(renderer));  // Never touch lent build scratch.
   renderer.available = true;
@@ -25,6 +31,7 @@ int main() {
 
   feedback.start();
   BookLoadingFeedback handedOff = feedback;
+  testMillis += 300;
   assert(handedOff.showIfPending(renderer));  // Pending feedback survives the reader handoff.
   assert(GUI.draws == 2);
   BookLoadingFeedback afterPopup = handedOff;
@@ -47,4 +54,36 @@ int main() {
   assert(renderer.clears == 4);
   renderer.available = true;
   assert(!feedback.showIfPending(renderer));
+
+  // Carry the original start time through the reader handoff, including rollover.
+  testMillis = UINT32_MAX - 200;
+  feedback.start(ReaderOpeningNotice::Delayed);
+  testMillis += 299;
+  assert(!feedback.showIfPending(renderer));
+  BookLoadingFeedback wakeHandoff = feedback;
+  ++testMillis;
+  assert(wakeHandoff.showIfPending(renderer));  // Includes rollover and handoff.
+  assert(!wakeHandoff.showIfPending(renderer));
+  assert(GUI.draws == 5);
+
+  feedback.start(ReaderOpeningNotice::Delayed);
+  feedback.showIndexing(renderer);
+  testMillis += 300;
+  assert(!feedback.showIfPending(renderer));  // Never replace Indexing with Loading.
+  assert(GUI.draws == 6);
+
+  feedback.start(ReaderOpeningNotice::Disabled);
+  testMillis += 300;
+  assert(!feedback.showIfPending(renderer));  // Quick Resume leaves its restored page intact.
+
+  feedback.start(ReaderOpeningNotice::IndexingOnly);
+  testMillis += 1000;
+  assert(!feedback.showIfPending(renderer));  // EPUB cache lookup can take longer than the generic delay.
+  feedback.showIndexing(renderer);
+  feedback.showIndexing(renderer);
+  assert(GUI.draws == 7);  // One refresh covers both opening the book and laying out the first chapter.
+  assert(!feedback.showIfPending(renderer));
+  feedback.finish();
+  feedback.showIndexing(renderer);
+  assert(GUI.draws == 8);  // Later chapter changes can still show Indexing.
 }

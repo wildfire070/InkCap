@@ -300,7 +300,7 @@ uint8_t actionForTwoFingerDirection(const TwoFingerSwipe::Direction direction) {
 }
 
 #if CROSSINK_APP_CAP_TOUCH
-bool applyLiveTwoFingerLightSwipe(Activity& activity, MappedInputManager& mappedInput, GfxRenderer& renderer,
+bool applyLiveTwoFingerLightSwipe(Activity& activity, MappedInputManager& mappedInput, const GfxRenderer& renderer,
                                   ActivityManager& activityManager, LiveLightSwipeState& state,
                                   LiveLightSwipeState& edgeState) {
   int x1 = 0;
@@ -488,7 +488,7 @@ void ActivityManager::begin(const uint32_t renderTaskStackBytes) {
                           &renderTaskHandle,  // Task handle
                           renderTaskCore  // Keep long renders/cover decodes off CPU 0's idle watchdog when available
   );
-  assert(renderTaskHandle != nullptr && "Failed to create render task");
+  assert(renderTaskHandle != nullptr);
   LOG_DBG("ACT", "Render task started with %lu-byte stack", static_cast<unsigned long>(renderTaskStackBytes));
 }
 
@@ -552,7 +552,15 @@ void ActivityManager::renderTaskLoop() {
   }
 }
 
-void ActivityManager::loop() {
+bool ActivityManager::paintUsableBootScreen() {
+  // Splash -> Home and recovery -> file browser are deferred replacements.
+  // A notification from rendering a splash or a null activity is not health.
+  processPendingActivities();
+  return currentActivity && currentActivity->isUsableBootScreen() &&
+         requestUpdateAndWait() == RequestUpdateResult::Rendered;
+}
+
+void ActivityManager::loop(const bool isolatedInput) {
   if (currentActivity && currentActivity->requiresExclusiveStorageLoop()) {
     currentActivity->loop();
     // USB Drive normally restarts the device rather than replacing itself. The
@@ -590,7 +598,7 @@ void ActivityManager::loop() {
     }
     mappedInput.setPowerAsConfirmInReaderMode(currentActivity->allowPowerAsConfirmInReaderMode());
 
-    if (currentActivity->blocksGlobalInput()) {
+    if (isolatedInput || currentActivity->blocksGlobalInput()) {
 #if CROSSINK_APP_CAP_TOUCH
       if (edgeLightSwipe.active) finishLiveLightSwipe(edgeLightSwipe, *this);
       if (twoFingerLightSwipe.tracking) finishLiveLightSwipe(twoFingerLightSwipe, *this);
@@ -820,7 +828,7 @@ void ActivityManager::processPendingActivities() {
     }
   }
 
-  if (APP_STATE.hasPendingAlert.load(std::memory_order_acquire) && pendingAction == PendingAction::None) {
+  if (APP_STATE.hasPendingAlert.load(std::memory_order_acquire)) {
     APP_STATE.hasPendingAlert.store(false, std::memory_order_relaxed);
     pushActivity(std::make_unique<AlertActivity>(renderer, mappedInput));
   }
@@ -1171,12 +1179,12 @@ bool ActivityManager::goToOpdsServer(const uint32_t serverIndex, const bool netw
 }
 
 void ActivityManager::goToReader(std::string path, const bool suppressBackRelease, const bool allowFastInitialRefresh,
-                                 const bool cleanImageBaseOnEntry, const bool keepWakeFrame) {
+                                 const bool cleanImageBaseOnEntry, const ReaderOpeningNotice notice) {
   // OPDS credentials are unrelated to local reading and may contain several
   // heap-backed strings. Home reloads them lazily when it becomes active.
   OPDS_STORE.release();
   replaceActivity(std::make_unique<ReaderActivity>(renderer, mappedInput, std::move(path), suppressBackRelease,
-                                                   allowFastInitialRefresh, cleanImageBaseOnEntry, keepWakeFrame));
+                                                   allowFastInitialRefresh, cleanImageBaseOnEntry, notice));
 }
 
 void ActivityManager::goToReaderAndRunMenuAction(std::string path, const uint8_t action) {
@@ -1185,7 +1193,7 @@ void ActivityManager::goToReaderAndRunMenuAction(std::string path, const uint8_t
 }
 
 bool ActivityManager::goToSleep(SleepRequest request, ChargingBookPreparation* requestedPreparation,
-                                SleepSyncBook* syncBook) {
+                                SleepSyncBook* syncBook, void (*beforePreparation)(const SleepSyncBook&)) {
   // A C3 network boot uses a smaller render task stack for the lifetime of the boot.
   auto* preparation = hasReaderRenderStack ? requestedPreparation : nullptr;
   // Picco needs a newly drawn frame as the backdrop for its charging status strip.
@@ -1195,7 +1203,7 @@ bool ActivityManager::goToSleep(SleepRequest request, ChargingBookPreparation* r
   const bool preserveSleepFrame = request.isCableBoot();
 #endif
   // Hold the visible page steady from the first sleep indication through reader saves.
-  RenderLock lock;
+  std::optional<RenderLock> lock(std::in_place);
   const bool readerPage = canSnapshotForSleepOverlay();
   const bool allowTimeoutQuickResume = request.allowsTimeoutQuickResume();
   const bool quickResume = SETTINGS.usesQuickResumeSleep(allowTimeoutQuickResume);
@@ -1234,7 +1242,7 @@ bool ActivityManager::goToSleep(SleepRequest request, ChargingBookPreparation* r
     }
   }
   TouchRegistry::getInstance().clear();
-  exitActivity(lock);
+  exitActivity(*lock);
   while (!stackActivities.empty()) {
     stackActivities.back()->onExit();
     stackActivities.pop_back();
@@ -1247,18 +1255,29 @@ bool ActivityManager::goToSleep(SleepRequest request, ChargingBookPreparation* r
   pendingAction = PendingAction::None;
   auto* sleepScreen = sleepActivity.get();
   currentActivity = std::move(sleepActivity);
-  std::optional<RenderLock> finishLock;
-  if (sleepScreen && preparation && !preparation->pollWake() && ChargingBookPreparation::hasExternalPower()) {
+  const auto canPrepare = [&] {
+    return sleepScreen && preparation && !preparation->pollWake() && preparation->pluggedIn();
+  };
+  if (canPrepare() && syncBook && beforePreparation && !syncBook->path.empty()) {
+    syncBook->pluginJoinAttempted = pluginJoinAttempted;
+    lock.reset();
+    beforePreparation(*syncBook);
+    syncBook->path.clear();  // Already attempted for this sleep.
+    lock.emplace();
+  }
+  if (canPrepare()) {
     sleepScreen->setChargingPreparation(preparation);
     entryRenderRequested = enteringActivity;
-    lock.unlock();
+    lock.reset();
     requestUpdate(true);
     preparation->wait();
-    finishLock.emplace();
+    lock.emplace();
     sleepScreen->setChargingPreparation(nullptr);
+    sleepScreen->finishChargingScreen(preparation->showedIndicator());
   }
   if (sleepScreen && !preserveSleepFrame && !earlyMoon && !renderBeforeExit &&
-      !(requestedPreparation && requestedPreparation->pollWake())) {
+      (!(requestedPreparation && requestedPreparation->pollWake()) ||
+       (preparation && preparation->showedIndicator()))) {
     sleepScreen->onEnter();
   }
   if (deliverAfterScreen) pluginJoinAttempted = pluginevents::deliverSleepEvents();

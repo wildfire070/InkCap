@@ -1,6 +1,6 @@
 # File Formats
 
-These formats describe the SD-card cache files under `/.crosspoint/epub_<hash>/`.
+EPUB cache paths are relative to `/.crosspoint/epub_<hash>/`, which also holds reading progress and per-book settings.
 All POD fields are written in the ESP32 little-endian representation used by
 `Serialization.h`; strings are length-prefixed UTF-8 unless a format notes a
 fixed-size char buffer.
@@ -323,6 +323,13 @@ recovered before reading; a malformed or checksum-invalid checkpoint starts a
 fresh deck. Deleting `/.crosspoint/sleep-image-index/` resets indexes and decks.
 
 ## `/.crosspoint/library.idx`
+
+### Version 10
+
+Version 10 keeps the version 9 layout and rebuilds the Library index to exclude
+root-level `My Clippings.txt` and `crash_report.txt` case-insensitively. Files
+with these names in other folders stay indexable. Version 9 remains readable
+for reconciliation, preserving arrival history and metadata. No files are removed.
 
 ### Version 9
 
@@ -1259,12 +1266,27 @@ size and layout directory fingerprint as 64-bit values. The remaining fields are
 version, section cache version, render settings signature, word layout identity,
 spine count, publisher font mask, and publisher font signature.
 
+The sibling file `charging-source-v1` in the book cache contains the 64-bit little-endian FNV-1a hash of the ZIP central directory, including each member’s CRC. A changed or missing fingerprint rebuilds derived files while preserving reading data. This also applies when a partial book has no receipt.
+
 Replacing or deleting a section through the firmware invalidates the record.
 A missing or mismatched record falls back to individual chapter cache checks.
 
 ## `section.bin`
 
-### Version 125 (current development)
+### Version 127 (current development)
+
+EPUB layout accounts for positive kerning within words using SD-card fonts.
+Complete sections use version 127 and suspended sections use `0x82` so
+previously laid-out pages rebuild automatically. The binary payload is unchanged.
+
+### Version 126
+
+EPUB images with both CSS dimensions set now fit inside that box without
+distorting their proportions. Complete sections use version 126 and suspended
+sections use `0xEF` so previously laid-out pages rebuild automatically. The
+binary payload is unchanged.
+
+### Version 125
 
 Inline publisher page markers no longer introduce a space inside a word.
 Complete sections use version 125 and suspended sections use `0xEE` so
@@ -2485,6 +2507,13 @@ publication; partial marker writes cannot authorize reuse. Existing layouts rema
 unchanged during unchanged terminal reuse or a retry that is still transiently
 partial. Source/version invalidation rebuilds CSS and refreshes layouts under the
 existing invalid-cache policy. Progress files are unaffected.
+
+### CSS rules cache revision 26
+
+Image width and height lengths can store viewport height (`vh`, unit 5),
+viewport width (`vw`, unit 6), or an explicit automatic size (`auto`, unit 7).
+The record size is unchanged. Older CSS and chapter layout caches rebuild on
+book reopen so covers and illustrations use the corrected dimensions.
 
 ### CSS rules cache revision 25
 

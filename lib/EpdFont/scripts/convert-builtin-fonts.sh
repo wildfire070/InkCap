@@ -196,20 +196,33 @@ UI_FONT_STYLES=("Regular" "Bold")
 # source fonts and the ARABIC_INTERVALS/0x05D0-0x05EA args removed here --
 # see git history on this file for the exact prior invocation.
 
-for size in ${UI_FONT_SIZES[@]}; do
-  for style in ${UI_FONT_STYLES[@]}; do
-    font_name="inter_${size}_$(echo $style | tr '[:upper:]' '[:lower:]')"
-    font_path="../builtinFonts/source/Inter/Inter-${style}.ttf"
-    output_path="../builtinFonts/${font_name}.h"
-    python fontconvert.py $font_name $size $font_path > $output_path
-    echo "Generated $output_path"
+generate_inter_ui() {
+  local size="$1" style="$2" weight font_name
+  local rendering=(--force-autohint --mono-cutoff 6)
+  # Small faces need more weight to stay crisp on e-ink.
+  case "$style:$size" in
+    Bold:*) weight=800 ;;
+    Regular:8|Regular:10) weight=650 ;;
+    Regular:*) weight=500 ;;
+  esac
+  case "$size" in
+    8|10) rendering+=(--mono-primary) ;;
+  esac
+  font_name="inter_${size}_$(echo "$style" | tr '[:upper:]' '[:lower:]')"
+  # English-only build (see the comment above this function): no Hebrew/Arabic
+  # source fonts or intervals, unlike upstream's own version of this function.
+  python fontconvert.py "$font_name" "$size" \
+    "../builtinFonts/source/Inter/Inter-UI-${weight}.ttf" \
+    "${rendering[@]}" > "../builtinFonts/${font_name}.h"
+  echo "Generated ../builtinFonts/${font_name}.h"
+}
+
+for size in "${UI_FONT_SIZES[@]}"; do
+  for style in "${UI_FONT_STYLES[@]}"; do
+    generate_inter_ui "$size" "$style"
   done
 done
-
-# Small UI Font - Inter
-
-python fontconvert.py inter_8_regular 8 \
-  ../builtinFonts/source/Inter/Inter-Regular.ttf > ../builtinFonts/inter_8_regular.h
+generate_inter_ui 8 Regular
 
 echo ""
 echo "Running compression verification..."

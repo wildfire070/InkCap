@@ -3685,8 +3685,9 @@ void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char*
                     imgStyle.defined.imageHeight = 1;
                   }
                 }
-                const bool hasCssHeight = imgStyle.hasImageHeight();
-                const bool hasCssWidth = imgStyle.hasImageWidth();
+                const bool validImageDimensions = dims.width > 0 && dims.height > 0;
+                const bool hasCssHeight = validImageDimensions && imgStyle.hasImageHeight();
+                const bool hasCssWidth = validImageDimensions && imgStyle.hasImageWidth();
                 int containerWidth = self->viewportWidth;
                 if (self->currentTextBlock) {
                   const int inset = self->currentTextBlock->getBlockStyle().totalHorizontalInset();
@@ -3695,40 +3696,38 @@ void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char*
                   }
                 }
 
-                if (hasCssHeight && hasCssWidth && dims.width > 0 && dims.height > 0) {
-                  // Both CSS height and width set: resolve both, then clamp to viewport preserving requested ratio
-                  displayHeight = static_cast<int>(
-                      imgStyle.imageHeight.toPixels(emSize, static_cast<float>(self->viewportHeight)) + 0.5f);
-                  displayWidth =
-                      static_cast<int>(imgStyle.imageWidth.toPixels(emSize, static_cast<float>(containerWidth)) + 0.5f);
-                  if (displayHeight < 1) displayHeight = 1;
-                  if (displayWidth < 1) displayWidth = 1;
-                  if (displayWidth > containerWidth || displayHeight > self->viewportHeight) {
-                    float scaleX =
-                        (displayWidth > containerWidth) ? static_cast<float>(containerWidth) / displayWidth : 1.0f;
-                    float scaleY = (displayHeight > self->viewportHeight)
-                                       ? static_cast<float>(self->viewportHeight) / displayHeight
-                                       : 1.0f;
-                    float scale = (scaleX < scaleY) ? scaleX : scaleY;
-                    displayWidth = static_cast<int>(displayWidth * scale + 0.5f);
-                    displayHeight = static_cast<int>(displayHeight * scale + 0.5f);
-                    if (displayWidth < 1) displayWidth = 1;
-                    if (displayHeight < 1) displayHeight = 1;
+                if (hasCssHeight || hasCssWidth) {
+                  const auto resolveImageDimension = [&](const CssLength& length, const int percentBase) {
+                    const float pixels =
+                        length.toImagePixels(emSize, percentBase, self->viewportWidth, self->viewportHeight);
+                    // Very large publisher lengths must still fit before the image is fit to the page.
+                    constexpr float maxDimension = static_cast<float>(std::numeric_limits<int>::max() / 2);
+                    return static_cast<int>(std::clamp(pixels + 0.5f, 1.0f, maxDimension));
+                  };
+                  if (hasCssHeight) displayHeight = resolveImageDimension(imgStyle.imageHeight, self->viewportHeight);
+                  if (hasCssWidth) displayWidth = resolveImageDimension(imgStyle.imageWidth, containerWidth);
+                }
+
+                if (hasCssHeight && hasCssWidth) {
+                  // Treat both CSS dimensions as a box, not as a stretch target.
+                  // Cover rules can otherwise add a height to width-only chapter art.
+                  displayWidth = std::min(displayWidth, containerWidth);
+                  displayHeight = std::min<int>(displayHeight, self->viewportHeight);
+                  if (static_cast<int64_t>(displayWidth) * dims.height <=
+                      static_cast<int64_t>(displayHeight) * dims.width) {
+                    displayHeight = std::max(
+                        1, static_cast<int>((static_cast<int64_t>(displayWidth) * dims.height + dims.width / 2) /
+                                            dims.width));
+                  } else {
+                    displayWidth = std::max(
+                        1, static_cast<int>((static_cast<int64_t>(displayHeight) * dims.width + dims.height / 2) /
+                                            dims.height));
                   }
-                } else if (hasCssHeight && !hasCssWidth && dims.width > 0 && dims.height > 0) {
+                } else if (hasCssHeight) {
                   // Use CSS height (resolve % against viewport height) and derive width from aspect ratio
-                  displayHeight = static_cast<int>(
-                      imgStyle.imageHeight.toPixels(emSize, static_cast<float>(self->viewportHeight)) + 0.5f);
-                  if (displayHeight < 1) displayHeight = 1;
+                  displayHeight = std::min<int>(displayHeight, self->viewportHeight);
                   displayWidth =
                       static_cast<int>(displayHeight * (static_cast<float>(dims.width) / dims.height) + 0.5f);
-                  if (displayHeight > self->viewportHeight) {
-                    displayHeight = self->viewportHeight;
-                    // Rescale width to preserve aspect ratio when height is clamped
-                    displayWidth =
-                        static_cast<int>(displayHeight * (static_cast<float>(dims.width) / dims.height) + 0.5f);
-                    if (displayWidth < 1) displayWidth = 1;
-                  }
                   if (displayWidth > containerWidth) {
                     displayWidth = containerWidth;
                     // Rescale height to preserve aspect ratio when width is clamped
@@ -3737,10 +3736,8 @@ void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char*
                     if (displayHeight < 1) displayHeight = 1;
                   }
                   if (displayWidth < 1) displayWidth = 1;
-                } else if (hasCssWidth && !hasCssHeight && dims.width > 0 && dims.height > 0) {
+                } else if (hasCssWidth) {
                   // Use CSS width (resolve % against container width) and derive height from aspect ratio
-                  displayWidth =
-                      static_cast<int>(imgStyle.imageWidth.toPixels(emSize, static_cast<float>(containerWidth)) + 0.5f);
                   // A percentage width is relative to the publisher's assumed viewport, often far
                   // wider than our page -- `width: 60%` sized for a tablet still leaves a figure
                   // close to its native size there, but shrinks it to a thumbnail on our narrower
@@ -3752,7 +3749,7 @@ void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char*
                   if (imgStyle.imageWidth.unit == CssUnit::Percent && displayWidth < dims.width) {
                     displayWidth = dims.width;
                   }
-                  if (displayWidth > containerWidth) displayWidth = containerWidth;
+                  displayWidth = std::min(displayWidth, containerWidth);
                   if (displayWidth < 1) displayWidth = 1;
                   displayHeight =
                       static_cast<int>(displayWidth * (static_cast<float>(dims.height) / dims.width) + 0.5f);
@@ -4066,13 +4063,25 @@ void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char*
 
   const bool blockSpan = strcmp(name, "span") == 0 && self->embeddedStyle && !self->isLightMode() &&
                          !self->tableDepth && cssStyle.hasDisplay() && cssStyle.display == CssDisplay::Block;
-  const bool blockElement = blockSpan || isHeaderOrBlock(name);
+  const CssTextAlign requestedAlign = static_cast<CssTextAlign>(self->paragraphAlignment);
+  const bool preferProseAlignment = self->embeddedStyle && requestedAlign != CssTextAlign::None;
+  const bool semanticNonProse =
+      preferProseAlignment &&
+      (attributeContainsToken(epubTypeAttr, "verse") || attributeContainsToken(epubTypeAttr, "subtitle") ||
+       attributeContainsToken(epubTypeAttr, "epigraph") || attributeContainsToken(epubTypeAttr, "footnote") ||
+       attributeContainsToken(epubTypeAttr, "endnote") || attributeContainsToken(roleAttr, "heading") ||
+       attributeContainsToken(roleAttr, "doc-subtitle") || attributeContainsToken(roleAttr, "doc-epigraph") ||
+       attributeContainsToken(roleAttr, "doc-footnote") || attributeContainsToken(roleAttr, "doc-endnote"));
+  // These tags are normally transparent. Create a block when a caption has
+  // its own alignment, or an aside is explicitly marked as non-prose.
+  const bool alignedFigcaption = preferProseAlignment && strcmp(name, "figcaption") == 0 && cssStyle.hasTextAlign();
+  const bool semanticAside = semanticNonProse && strcmp(name, "aside") == 0;
+  const bool blockElement = blockSpan || alignedFigcaption || semanticAside || isHeaderOrBlock(name);
   BlockStyle fontStyle;
   const bool normalizedBodyFont = self->applyBlockFontSize(cssStyle, name, fontStyle);
   const int blockFontId = self->renderer.getFontIdForSize(self->fontId, fontStyle.fontSize);
   const float emSize = static_cast<float>(self->renderer.getFontAscenderSize(blockFontId));
 
-  const CssTextAlign requestedAlign = static_cast<CssTextAlign>(self->paragraphAlignment);
   auto userAlignmentBlockStyle = BlockStyle::fromCssStyle(cssStyle, emSize, requestedAlign, self->viewportWidth, self->viewportHeight);
   userAlignmentBlockStyle.fontSize = fontStyle.fontSize;
   userAlignmentBlockStyle.fontScale = fontStyle.fontScale;
@@ -4092,18 +4101,39 @@ void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char*
     userAlignmentBlockStyle.alignment = requestedAlign == CssTextAlign::None ? CssTextAlign::Justify : requestedAlign;
   }
 
-  // A heading group's subtitle follows the group's alignment even when prose has a reader override.
+  const auto& parentStyle = self->blockStyleBuf_[self->blockStyleCount_ - 1];
+  if (preferProseAlignment && blockElement) {
+    const bool rtl = cssStyle.hasDirection()        ? cssStyle.direction == CssTextDirection::Rtl
+                     : parentStyle.directionDefined ? parentStyle.isRtl
+                                                    : self->effectiveDirection == CssTextDirection::Rtl;
+    const CssTextAlign proseStart = rtl ? CssTextAlign::Right : CssTextAlign::Left;
+    // An explicitly centered or trailing-edge block is often a subtitle,
+    // caption or poem written as a plain p/div. Leave it alone, but do not let
+    // a rule on transparent html/body disable the override for the whole book.
+    const bool styledBlock =
+        cssStyle.hasTextAlign() && cssStyle.textAlign != CssTextAlign::Justify && cssStyle.textAlign != proseStart;
+    const bool nonProseBlock = strcmp(name, "figure") == 0 || strcmp(name, "caption") == 0 || alignedFigcaption ||
+                               strcmp(name, "hgroup") == 0 || strcmp(name, "blockquote") == 0 || preformattedTag ||
+                               strcmp(name, "ul") == 0 || strcmp(name, "ol") == 0 || strcmp(name, "li") == 0 ||
+                               (cssStyle.hasWhiteSpace() && cssStyle.preserveWhitespace) || semanticNonProse;
+    if (nonProseBlock || styledBlock || parentStyle.keepPublisherAlignment) {
+      userAlignmentBlockStyle.keepPublisherAlignment = true;
+      userAlignmentBlockStyle.alignment = cssStyle.hasTextAlign() ? cssStyle.textAlign
+                                          : parentStyle.publisherAlignment != CssTextAlign::None
+                                              ? parentStyle.publisherAlignment
+                                          : preformattedTag && cssStyle.preserveWhitespace ? proseStart
+                                                                                           : CssTextAlign::Justify;
+    }
+  }
+
   if (strcmp(name, "hgroup") == 0) {
     self->headingGroupDepth = self->depth;
-  } else if (self->embeddedStyle && self->headingGroupDepth >= 0 && self->depth == self->headingGroupDepth + 1 &&
-             strcmp(name, "p") == 0) {
-    const auto alignment = cssStyle.hasTextAlign()
-                               ? cssStyle.textAlign
-                               : self->blockStyleBuf_[self->blockStyleCount_ - 1].publisherAlignment;
-    if (alignment != CssTextAlign::None) {
-      userAlignmentBlockStyle.alignment = alignment;
-      userAlignmentBlockStyle.textAlignDefined = true;
-    }
+  } else if (self->embeddedStyle && !preferProseAlignment && self->headingGroupDepth >= 0 &&
+             self->depth == self->headingGroupDepth + 1 && strcmp(name, "p") == 0 && !cssStyle.hasTextAlign() &&
+             parentStyle.publisherAlignment != CssTextAlign::None) {
+    // Keep the existing inherited alignment of Book's Style subtitles.
+    userAlignmentBlockStyle.alignment = parentStyle.publisherAlignment;
+    userAlignmentBlockStyle.textAlignDefined = true;
   }
 
   if (blockSpan && self->headingDepth >= 0) {
@@ -4128,7 +4158,6 @@ void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char*
       userAlignmentBlockStyle.textIndentDefined = true;
       userAlignmentBlockStyle.textIndent = 0;
     }
-    const auto& parentStyle = self->blockStyleBuf_[self->blockStyleCount_ - 1];
     const bool publisherAlignment =
         self->embeddedStyle && (cssStyle.hasTextAlign() || parentStyle.publisherAlignment != CssTextAlign::None);
     if (!publisherAlignment && requestedAlign == CssTextAlign::None) {
@@ -4139,7 +4168,6 @@ void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char*
 
   if (strcmp(name, "blockquote") == 0) {
     // Give unstyled quotes a visible inset, without letting nested defaults eat the text column.
-    const auto& parentStyle = self->blockStyleBuf_[self->blockStyleCount_ - 1];
     const int existingInset = parentStyle.totalHorizontalInset() + userAlignmentBlockStyle.totalHorizontalInset();
     const int quoteMargin = std::clamp((self->viewportWidth / 2 - existingInset) / 2, 0, static_cast<int>(emSize));
     if (!usePublisherSpacing || !cssStyle.hasMarginLeft()) {
@@ -4256,8 +4284,7 @@ void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char*
     if (!publisherBorderDrawn) self->beginCssBorderBoxIfNeeded(accumulated);
     self->boldUntilDepth = std::min(self->boldUntilDepth, self->depth);
     self->updateEffectiveInlineStyle();
-  } else if ((blockSpan || matches(name, BLOCK_TAGS, std::size(BLOCK_TAGS)) || strcmp(name, "caption") == 0) &&
-             !(cssStyle.hasDisplay() && cssStyle.display == CssDisplay::Inline)) {
+  } else if (blockElement && !(cssStyle.hasDisplay() && cssStyle.display == CssDisplay::Inline)) {
     if (!blockSpan && self->headingOpenerActive) {
       self->headingOpenerActive = false;
     }
@@ -5005,9 +5032,10 @@ void XMLCALL ChapterHtmlSlimParser::endElement(void* userData, const XML_Char* n
 
   const bool styleWillChange =
       willPopStyleStack || willClearBold || willClearItalic || willClearUnderline || willClearStrikethrough;
-  const bool blockSpan = strcmp(name, "span") == 0 && self->blockStyleCount_ > 1 &&
-                         self->blockStyleBuf_[self->blockStyleCount_ - 1].depth == self->depth - 1;
-  const bool headerOrBlockTag = blockSpan || isHeaderOrBlock(name);
+  const bool extraBlockTag =
+      (strcmp(name, "span") == 0 || strcmp(name, "figcaption") == 0 || strcmp(name, "aside") == 0) &&
+      self->blockStyleCount_ > 1 && self->blockStyleBuf_[self->blockStyleCount_ - 1].depth == self->depth - 1;
+  const bool headerOrBlockTag = extraBlockTag || isHeaderOrBlock(name);
   const bool tableStructuralTag = isTableStructuralTag(name);
 
   if (self->tableDepth > 1 && strcmp(name, "table") == 0) {
@@ -5230,8 +5258,8 @@ void XMLCALL ChapterHtmlSlimParser::endElement(void* userData, const XML_Char* n
       self->endCssBorderBoxIfNeeded();
       self->updateEffectiveInlineStyle();
       const bool preformattedTag = strcmp(name, "pre") == 0;
-      if (self->tableDepth == 0 &&
-          (blockSpan || preformattedTag || (!self->isLightMode() && self->renderer.getFontPointSize(self->fontId)))) {
+      if (self->tableDepth == 0 && (extraBlockTag || preformattedTag ||
+                                    (!self->isLightMode() && self->renderer.getFontPointSize(self->fontId)))) {
         if (self->currentTextBlock && !self->currentTextBlock->isEmpty()) {
           self->makePages();
           self->currentTextBlock.reset();

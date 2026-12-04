@@ -117,12 +117,12 @@ bool StatsUploadClient::deviceId(char* out, const size_t capacity) {
 }
 
 StatsUploadClient::Result StatsUploadClient::put(const char* endpoint, const char* payload, const unsigned bookCount,
-                                                 const bool daily, const char* sessionId) {
-  return putBody(endpoint, payload, bookCount, daily, sessionId, nullptr);
+                                                 const unsigned dailyCount, const char* sessionId) {
+  return putBody(endpoint, payload, bookCount, dailyCount, sessionId, nullptr);
 }
 
 StatsUploadClient::Result StatsUploadClient::putFile(const char* endpoint, const char* path, unsigned bookCount) {
-  return putBody(endpoint, nullptr, bookCount, false, nullptr, path);
+  return putBody(endpoint, nullptr, bookCount, 0, nullptr, path);
 }
 
 namespace {
@@ -147,14 +147,16 @@ class StatsRequest final : public SyncLog::Request {
 }  // namespace
 
 StatsUploadClient::Result StatsUploadClient::putBody(const char* endpoint, const char* payload, unsigned bookCount,
-                                                     bool daily, const char* sessionId, const char* filePath) {
+                                                     unsigned dailyCount, const char* sessionId, const char* filePath) {
+  uploadAcknowledgedAt = 0;
   StatsRequest request("PUT", endpoint, lastHttpCode);
   if (cancelled()) return request.finish(Result::Cancelled);
 
   if (relay) {
     const int status = relay->request(relay->context, "PUT", endpoint, payload, filePath, relay->response,
                                       sizeof(relay->response), nullptr);
-    return request.finish(acceptUpload(endpoint, bookCount, daily, sessionId, status, status > 0, relay->response));
+    return request.finish(
+        acceptUpload(endpoint, bookCount, dailyCount, sessionId, status, status > 0, relay->response));
   }
   if (!impl) {
     LOG_ERR("StatsSync", "Cannot allocate HTTP client");
@@ -234,12 +236,12 @@ StatsUploadClient::Result StatsUploadClient::putBody(const char* endpoint, const
     return request.finish(Result::LowMemory);
   }
   impl->response[std::min(size, sizeof(impl->response) - 1)] = '\0';
-  const auto result = acceptUpload(endpoint, bookCount, daily, sessionId, status, complete, impl->response);
+  const auto result = acceptUpload(endpoint, bookCount, dailyCount, sessionId, status, complete, impl->response);
   if (result != Result::Ok) http.end();
   return request.finish(result);
 }
 
-StatsUploadClient::Result StatsUploadClient::acceptUpload(const char* endpoint, unsigned bookCount, bool daily,
+StatsUploadClient::Result StatsUploadClient::acceptUpload(const char* endpoint, unsigned bookCount, unsigned dailyCount,
                                                           const char* sessionId, int status, bool complete,
                                                           const char* response) {
   lastHttpCode = status;
@@ -248,7 +250,8 @@ StatsUploadClient::Result StatsUploadClient::acceptUpload(const char* endpoint, 
   // support for the existing stats endpoints. Keep the outbox for an upgrade.
   const bool counterIds = strncmp(endpoint, "/api/v1/stats/counters/", 23) == 0;
   const bool bookmarks = strncmp(endpoint, "/api/v1/bookmarks/", 18) == 0;
-  if (!relay && !sessionId && !counterIds && !bookmarks) recordMissingApi(status);
+  const bool documents = strcmp(endpoint, "/api/v1/documents") == 0;
+  if (!relay && !sessionId && !counterIds && !bookmarks && !documents) recordMissingApi(status);
   if (status <= 0) return Result::Network;
   if (status == 401 || status == 403) return Result::Auth;
   if (status == 404 || status == 405) {
@@ -266,11 +269,13 @@ StatsUploadClient::Result StatsUploadClient::acceptUpload(const char* endpoint, 
                      !reply["accepted_session_ids"][0].is<const char*>() ||
                      strcmp(reply["accepted_session_ids"][0].as<const char*>(), sessionId) != 0)) ||
       (bookCount && (!reply["accepted"].is<unsigned>() || reply["accepted"].as<unsigned>() != bookCount)) ||
-      (daily && (!reply["accepted_daily"].is<unsigned>() || reply["accepted_daily"].as<unsigned>() != 1))) {
+      (dailyCount &&
+       (!reply["accepted_daily"].is<unsigned>() || reply["accepted_daily"].as<unsigned>() != dailyCount))) {
     return Result::InvalidResponse;
   }
+  uploadAcknowledgedAt = reply["until"].as<uint64_t>();
   // Only a valid extension reply proves support; a catch-all 200 page does not.
-  if (!relay && !bookmarks) KOREADER_STORE.setServerSupport(SyncServerSupport::SUPPORTED);
+  if (!relay && !bookmarks && !documents) KOREADER_STORE.setServerSupport(SyncServerSupport::SUPPORTED);
   return Result::Ok;
 }
 
