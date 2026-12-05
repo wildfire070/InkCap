@@ -20,6 +20,7 @@
 
 #include "../../Ao3Librarian.h"
 #include "Ao3MarkedForLaterStore.h"
+#include "Ao3NewChaptersStore.h"
 #include "BookmarkStore.h"
 #include "ClippingStore.h"
 #include "CrossPointSettings.h"
