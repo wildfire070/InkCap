@@ -54,7 +54,9 @@ class HalFile : public Print {
   bool isOpen() const { return open_; }
   operator bool() const { return open_; }
   size_t write(uint8_t) override { return 0; }
-  size_t write(const uint8_t*, size_t) { return 0; }
+  size_t write(const void*, size_t) { return 0; }
+  size_t write(const uint8_t* buf, size_t count) { return write(static_cast<const void*>(buf), count); }
+  bool sync() { return true; }
 };
 
 using FsFile = HalFile;
