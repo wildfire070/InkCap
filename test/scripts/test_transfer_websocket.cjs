@@ -5,8 +5,8 @@ const path = require('node:path');
 const vm = require('node:vm');
 const source = fs.readFileSync(path.join(__dirname, '../../web/pages/files.js'), 'utf8');
 const uploader = source.slice(source.indexOf('function uploadFileWebSocket('), source.indexOf('// Upload file via HTTP'));
-const catchStart = source.indexOf('if (useWebSocket && error.message === "WebSocket connection failed")');
-const fallback = source.slice(catchStart, source.indexOf('\n    }\n  }', catchStart));
+const catchStart = source.indexOf('if (operationCancelled || error.message !== "WebSocket connection failed") throw error;');
+const fallback = source.slice(catchStart, source.indexOf('\n        }', catchStart));
 assert.ok(catchStart >= 0);
 let active = 0;
 const sockets = [];
@@ -32,12 +32,17 @@ const state = {
   console: {log() {}, error() {}},
   setTimeout: callback => queueMicrotask(callback),
   useWebSocket: true,
-  httpUploads: 0, completed: 0,
+  httpUploads: 0,
   file: {name: 'test.epub', size: 7, slice: (a, b) => ({arrayBuffer: async () => new ArrayBuffer(b-a)})},
+  files: [{name: 'test.epub'}],
   onProgress() {},
-  onComplete() { state.completed++; },
   onError(message) { throw new Error(message); },
   uploadFileHTTP: async () => { state.httpUploads++; },
+  operationCancelled: false,
+  methodText: '',
+  stageText: 'Uploading',
+  currentIndex: 0,
+  progressText: {textContent: ''},
 };
 vm.createContext(state);
 vm.runInContext(uploader + '\nasync function fallbackForTest(error) {' + fallback + '\n}', state);
@@ -48,8 +53,9 @@ vm.runInContext(uploader + '\nasync function fallbackForTest(error) {' + fallbac
   const exhausted = await state.uploadFileWebSocket(state.file).catch(e => e);
   assert.equal(exhausted.message, 'WebSocket connection failed');
   await state.fallbackForTest(exhausted);
+  // The fallback retries via uploadFileHTTP with a null onComplete -- the caller (uploadNextFile,
+  // not captured by this extraction) fires onComplete uniformly after either upload path succeeds.
   assert.equal(state.httpUploads, 1);
-  assert.equal(state.completed, 1);
   sockets[0].close();
   assert.equal((await one).message, 'WebSocket closed during upload');
   const progress = [];
