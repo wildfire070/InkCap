@@ -853,7 +853,7 @@ void FileBrowserActivity::showFileActionMenu(const std::string& entry, bool igno
             requestUpdate();
             return;
           case FileBrowserAction::Rename:
-            startRenameFile(fullPath);
+            startRenameFile(fullPath, entry);
             return;
           case FileBrowserAction::SendNearby:
             activityManager.goToNearbyBookSend(fullPath, false);
