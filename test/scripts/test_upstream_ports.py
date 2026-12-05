@@ -78,9 +78,18 @@ struct EpdFontFamily {
 struct SdCardFont {
   int advance = 17;
   bool hasAdvanceTable() const { return true; }
+  struct LayoutMetrics {
+    uint16_t advanceX = 0;
+    uint8_t leftClass = 0;
+    uint8_t rightClass = 0;
+  };
+  LayoutMetrics getLayoutMetrics(uint32_t, uint8_t) const { return LayoutMetrics{static_cast<uint16_t>(advance), 0, 0}; }
+  int8_t getLayoutKerning(uint8_t, uint8_t, uint8_t) const { return 0; }
 };
 uint8_t resolveSdCardStyle(const SdCardFont&, EpdFontFamily::Style) { return 0; }
-int32_t resolveSdCardAdvanceFP(const SdCardFont& font, const EpdFontFamily&, uint32_t, EpdFontFamily::Style, uint8_t) {
+int32_t resolveSdCardAdvanceFP(const SdCardFont& font, const EpdFontFamily&, uint32_t, EpdFontFamily::Style, uint8_t,
+                               SdCardFont::LayoutMetrics* metrics = nullptr) {
+  if (metrics) *metrics = font.getLayoutMetrics(0, 0);
   return font.advance;
 }
 bool isSmallCapsLowercase(EpdFontFamily::Style style, uint32_t cp) { return (style & EpdFontFamily::SMALL_CAPS) && cp >= 'a' && cp <= 'z'; }
@@ -136,8 +145,10 @@ int main() {
   assert(openClient(&session, temporary, "https://x", headers, 42, [] {return false;}) == nullptr);
   assert(session.calls.size() == 2);
   session.calls.clear(); session.connectOk = true;
+  // shouldAbort() is now checked before begin()/connect() even start (bound plugin
+  // network requests before sleep), so an abort signaled up front makes no calls at all.
   assert(openClient(&session, temporary, "https://x", headers, 42, [] {return true;}) == nullptr);
-  assert(session.calls.size() == 2);
+  assert(session.calls.size() == 0);
   assert(measure("aaaaaaaaaa") == 10); // Previously rounds 170/16 once, giving 11.
   assert(measure("aaaaaaaaaa", 17, EpdFontFamily::REGULAR, 0, 0, 0, 15) == 15);
   assert(measure("a\u0301\ufe0fb\u05b0c") == 3);
