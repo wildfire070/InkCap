@@ -67,7 +67,6 @@ ReaderActivity::EpubOpenResult ReaderActivity::loadEpub(const std::string& path)
     allowFastInitialRefresh = false;
     openingFeedback.showIndexing(renderer);
   }
-  if (openingFeedback.showIfPending(renderer)) allowFastInitialRefresh = false;
   // Lend the framebuffer's 48 KB for every EPUB load: even a cached book may
   // rebuild stale/missing CSS and need miniz's ~43 KB streaming workspace. The
   // panel keeps showing its last image, and the next activity redraws fully.
@@ -77,7 +76,6 @@ ReaderActivity::EpubOpenResult ReaderActivity::loadEpub(const std::string& path)
       Epub::XLocationLoadMode::Immediate, true, /*retryLostToc=*/true, /*prewarmSpineStats=*/true);
   if (loaded) epub->ensureOptimizerImageIndex();
   loan.end();
-  if (loaded && openingFeedback.showIfPending(renderer)) allowFastInitialRefresh = false;
   // The reader applies its settings on entry; failed opens return to the original UI.
   renderer.setOrientation(previousOrientation);
   if (loaded) {
@@ -192,9 +190,6 @@ void ReaderActivity::onEnter() {
     return;
   }
 
-  // Quick Resume already shows the book page. A loading notice would blank it.
-  if (!keepWakeFrame) openingFeedback.start();
-
   if (isImagePreviewFile(initialBookPath)) {
     GUI.drawPopup(renderer, tr(STR_LOADING));
     onGoToBmpViewer(initialBookPath);
@@ -203,6 +198,7 @@ void ReaderActivity::onEnter() {
 
   currentBookPath = initialBookPath;
   if (isXtcFile(initialBookPath)) {
+    openingFeedback.start(notice);
     auto xtc = loadXtc(initialBookPath);
     if (!xtc) {
       onGoBack();
@@ -210,6 +206,7 @@ void ReaderActivity::onEnter() {
     }
     onGoToXtcReader(std::move(xtc));
   } else if (isTxtFile(initialBookPath)) {
+    openingFeedback.start(notice);
     auto txt = loadTxt(initialBookPath);
     if (!txt) {
       onGoBack();
@@ -217,6 +214,8 @@ void ReaderActivity::onEnter() {
     }
     onGoToTxtReader(std::move(txt));
   } else {
+    // A slow cache lookup should not refresh the panel just before Indexing or the saved page.
+    openingFeedback.start(ReaderOpeningNotice::IndexingOnly);
     auto result = loadEpub(initialBookPath);
     if (!result.epub) {
       queueEpubOpenAlert(result.failure);

@@ -4222,6 +4222,138 @@ class SimulatorSmokeTest {
     std::fclose(image);
   }
 
+#if CROSSINK_APP_CAP_TOUCH
+  static std::pair<int, int> homeCoverTouchPoint(const int coverIndex) {
+    RenderLock lock;
+    for (int y = 32; y < renderer.getScreenHeight() - 32; y += 4) {
+      for (int x = 32; x < renderer.getScreenWidth() - 32; x += 4) {
+        int index = -1;
+        if (TouchRegistry::getInstance().hitTest(x, y, TouchRegistry::Cover, index) && index == coverIndex)
+          return {x, y};
+      }
+    }
+    fail("Home cover target %d is unavailable in theme %u", coverIndex, SETTINGS.uiTheme);
+  }
+#endif
+
+  static void verifyHomeCoverMenus() {
+#if CROSSINK_APP_CAP_TOUCH
+    constexpr const char* firstPath = "/books/first-cover.txt";
+    constexpr const char* secondPath = "/books/second-cover.txt";
+    for (const char* path : {secondPath, firstPath}) {
+      if (!Storage.writeFile(path, "Home cover fixture")) fail("Cannot write Home cover fixture");
+      RECENT_BOOKS.addOrUpdateBook(path, path == firstPath ? "First book" : "Second book", {}, {},
+                                   RecentBook::CoverState::Missing);
+    }
+
+    const auto frame = [] {
+      activityManager.loop();
+      mappedInputManager.simulatorClearInputFrame();
+    };
+    for (int theme = 0; theme < CrossPointSettings::UI_THEME_COUNT; ++theme) {
+      SETTINGS.uiTheme = static_cast<uint8_t>(theme);
+      UITheme::getInstance().reload();
+      activityManager.replaceActivity(std::make_unique<HomeActivity>(renderer, mappedInputManager, HomeMenuItem::NONE,
+                                                                     HalDisplay::FAST_REFRESH, firstPath));
+      frame();
+      activityManager.requestUpdateAndWait();
+
+      const bool multipleCovers = theme == CrossPointSettings::LYRA_3_COVERS ||
+                                  theme == CrossPointSettings::LYRA_CAROUSEL || theme == CrossPointSettings::COVER_GRID;
+      const auto [x, y] = homeCoverTouchPoint(multipleCovers ? 1 : 0);
+      uint64_t coverGridBefore = 0;
+      if (theme == CrossPointSettings::COVER_GRID) {
+        RenderLock lock;
+        coverGridBefore = hashBytes(renderer.getFrameBuffer(), renderer.getBufferSize());
+      }
+
+      if (theme == CrossPointSettings::LYRA_CAROUSEL) {
+        mappedInputManager.simulatorInjectTouchDown(x, y);
+        frame();
+        mappedInputManager.simulatorInjectTouchMove(x, y + 70);
+        frame();
+        delay(525);
+        frame();
+        if (!activityManager.isCurrentActivityNamed("Home")) fail("Cover drag opened the book menu");
+        mappedInputManager.simulatorInjectTouchRelease(x, y + 70);
+        frame();
+        // The carousel may have moved the side cover on the drag's touch-down.
+        activityManager.replaceActivity(std::make_unique<HomeActivity>(renderer, mappedInputManager, HomeMenuItem::NONE,
+                                                                       HalDisplay::FAST_REFRESH, firstPath));
+        frame();
+        activityManager.requestUpdateAndWait();
+      }
+
+      mappedInputManager.simulatorInjectTouchDown(x, y);
+      frame();
+      delay(525);
+      frame();
+      const auto* menu = dynamic_cast<FileBrowserActionActivity*>(activityManager.simulatorCurrentActivity());
+      if (!menu || menu->simulatorTitle() != (multipleCovers ? "Second book" : "First book"))
+        fail("Hold opened the wrong book menu in theme %d", theme);
+
+      mappedInputManager.simulatorInjectTouchRelease(x, y);
+      frame();
+      if (!activityManager.isCurrentActivityNamed("FileBrowserAction"))
+        fail("Opening release activated or dismissed the book menu in theme %d", theme);
+
+      activityManager.requestUpdateAndWait();
+      {
+        RenderLock lock;
+        captureStatusBarScreen(("home-cover-menu-" + std::to_string(theme)).c_str());
+      }
+
+      if (theme == CrossPointSettings::CLASSIC) {
+        Rect deleteRect;
+        {
+          RenderLock lock;
+          deleteRect = menu->simulatorOptionRect(1);  // Rename, then Delete.
+        }
+        if (deleteRect.width <= 0 || deleteRect.height <= 0) fail("Delete is missing from the Home book menu");
+        const int deleteX = deleteRect.x + deleteRect.width / 2;
+        const int deleteY = deleteRect.y + deleteRect.height / 2;
+        mappedInputManager.simulatorInjectTouchDown(deleteX, deleteY);
+        frame();
+        mappedInputManager.simulatorInjectTouchRelease(deleteX, deleteY);
+        frame();
+        if (!activityManager.isCurrentActivityNamed("Confirmation") || !Storage.exists(firstPath))
+          fail("Home Delete did not ask for confirmation");
+        mappedInputManager.simulatorInjectPress(MappedInputManager::Button::Back);
+        frame();
+        mappedInputManager.simulatorInjectRelease(MappedInputManager::Button::Back);
+        frame();
+        frame();
+        if (!Storage.exists(firstPath)) fail("Cancelling Home Delete removed the book");
+      } else {
+        mappedInputManager.simulatorInjectTouchDown(0, 0);
+        frame();
+        mappedInputManager.simulatorInjectTouchRelease(0, 0);
+        frame();
+      }
+      if (!activityManager.isCurrentActivityNamed("Home")) fail("Book menu did not return to Home in theme %d", theme);
+
+      if (theme == CrossPointSettings::COVER_GRID) {
+        activityManager.requestUpdateAndWait();
+        {
+          RenderLock lock;
+          if (hashBytes(renderer.getFrameBuffer(), renderer.getBufferSize()) != coverGridBefore)
+            fail("Cover Grid retained the long-press highlight after dismissal");
+        }
+        mappedInputManager.simulatorInjectTouchDown(x, y);
+        frame();
+        mappedInputManager.simulatorInjectTouchRelease(x, y);
+        frame();
+        if (!activityManager.isReaderActivity() || activityManager.getCurrentBookPath() != secondPath)
+          fail("Short tap stopped opening the selected Cover Grid book");
+      }
+    }
+    LOG_INF("SMOKE", "Simulator smoke test passed: Home cover menus in all eight themes");
+    std::_Exit(0);
+#else
+    fail("Home cover menus require a touch simulator");
+#endif
+  }
+
   static void verifyIntervalLayout() {
     RenderLock lock;
     applyRequestedTheme();
@@ -5048,8 +5180,15 @@ class SimulatorSmokeTest {
       LOG_INF("SMOKE", "Simulator smoke test passed: charging skips the small render stack");
       return;
     }
+    const std::string priority = "/priority.epub";
+    std::filesystem::copy_file("fs_" + path, "fs_" + priority);
+    APP_STATE.openEpubPath = priority;
     const auto [cablePainted, cableWoke] = chargeWhileAsleep(SleepTrigger::CableBoot);
     if (cablePainted || cableWoke) fail("Charging cable boot replaced its retained sleep screen");
+    const Epub priorityBook(priority, "/.crosspoint");
+    const auto priorityChapter = priorityBook.getCachePath() + "/layout/0/0.bin";
+    if (!Storage.exists(priorityChapter.c_str())) fail("Charging session skipped the open EPUB outside the folder");
+    const auto priorityStamp = std::filesystem::last_write_time("fs_" + priorityChapter);
     for (const auto& expected : expectedBooks) {
       Epub prepared(expected, "/.crosspoint");
       if (!prepared.load(false, true, Epub::XLocationLoadMode::Skip) || prepared.getSpineItemsCount() < 1)
@@ -5059,6 +5198,8 @@ class SimulatorSmokeTest {
         const auto chapter = preparedCache + "/layout/" + std::to_string(i / 32) + "/" + std::to_string(i) + ".bin";
         if (!Storage.exists(chapter.c_str())) fail("Charging session missed chapter %d of %s", i, expected.c_str());
       }
+      if (std::filesystem::last_write_time("fs_" + preparedCache + "/layout/0/0.bin") <= priorityStamp)
+        fail("Charging session prepared %s before the priority EPUB", expected.c_str());
       if (Storage.exists((preparedCache + "/progress.bin").c_str())) fail("Charging session wrote reading progress");
     }
     FolderBookIterator walker("/books", FolderBookIterator::TraversalLimit::Skip);
@@ -5074,7 +5215,8 @@ class SimulatorSmokeTest {
       const Epub skipped(excluded, "/.crosspoint");
       if (Storage.exists(skipped.getCachePath().c_str())) fail("Charging session scanned %s", excluded.c_str());
     }
-    if (APP_STATE.openEpubPath != previousBook) fail("Charging session changed the current book");
+    if (APP_STATE.openEpubPath != priority) fail("Charging session changed the current book");
+    APP_STATE.openEpubPath = previousBook;
     const std::string first = cache + "/layout/0/0.bin";
     const auto stamp = std::filesystem::last_write_time("fs_" + first);
     const std::string added = leaf + "/Added.epub";
@@ -5151,6 +5293,26 @@ class SimulatorSmokeTest {
     SETTINGS.screenMarginHorizontal = margin == 5 ? 10 : 5;
     if (!interruptLongChapter()) fail("Interrupted charging build did not save pages after a layout change");
     SETTINGS.screenMarginHorizontal = margin;
+    // Drop USB as soon as writes start. The final blank frame must replace the live indicator.
+    const std::string unplugFolder = "/unplug";
+    const std::string unplugBook = unplugFolder + "/book.epub";
+    std::filesystem::create_directory("fs_" + unplugFolder);
+    std::filesystem::copy_file("fs_" + longBook, "fs_" + unplugBook);
+    static std::string unplugMarker;
+    unplugMarker = "fs_" + Epub(unplugBook, "/.crosspoint").getCachePath() + "/charging-source-v1";
+    APP_STATE.openEpubPath = unplugBook;
+    APP_STATE.chargePreparationFolder = unplugFolder;
+    ChargingBookPreparation unplugged([] { return !std::filesystem::exists(unplugMarker); });
+    if (!activityManager.goToSleep({}, &unplugged) || !unplugged.showedIndicator() || unplugged.pluggedIn())
+      fail("Unplug did not complete the sleep screen after showing Indexing");
+    const auto* pixels = renderer.getFrameBuffer();
+    if (!std::all_of(pixels, pixels + renderer.getBufferSize(), [](uint8_t byte) { return byte == 0xff; }))
+      fail("Unplug left Indexing pixels in the final blank sleep frame");
+    chargeWhileAsleep();
+    ChargingBookPreparation unchanged;
+    if (!activityManager.goToSleep({}, &unchanged) || unchanged.showedIndicator())
+      fail("An unchanged folder displayed Indexing");
+    LOG_INF("SMOKE", "Unplug cleared Indexing and a warm folder left it hidden");
     SETTINGS.shortPwrBtn = CrossPointSettings::WAKE_ONLY;
     SDL_Event powerTap{};
     powerTap.type = SDL_KEYDOWN;
@@ -5168,6 +5330,10 @@ class SimulatorSmokeTest {
     const auto cache = book.getCachePath();
     RenderLock lock;
 
+    const auto userFiles = {"dictionary.bin", "links.bin", "links.bin.bak"};
+    std::filesystem::create_directories("fs_" + cache);
+    for (const auto name : userFiles) std::ofstream("fs_" + cache + "/" + name, std::ios::binary) << name;
+
     const auto staged = cache + "/book.bin.tmp";
     bool reachedMetadataWrite = false;
     std::pair metadataState{&staged, &reachedMetadataWrite};
@@ -5181,6 +5347,12 @@ class SimulatorSmokeTest {
     if (EpubReaderActivity::prepareBookWhileCharging(path, renderer, metadataOptions) || !reachedMetadataWrite ||
         Storage.exists(staged.c_str()) || Storage.exists((cache + "/book.bin").c_str()))
       fail("Cancelling during book metadata creation did not discard the staged metadata");
+
+    for (const auto name : userFiles) {
+      std::ifstream saved("fs_" + cache + "/" + name, std::ios::binary);
+      if (std::string{std::istreambuf_iterator<char>(saved), {}} != name)
+        fail("First charging preparation lost saved dictionary or footnote state");
+    }
 
     // The whole chapter fits in one parser step. Once the checkpoint admits the step,
     // a subsequent cancellation check inside the image read would drop the image and
@@ -5202,6 +5374,29 @@ class SimulatorSmokeTest {
     const std::string bytes{std::istreambuf_iterator<char>(chapter), std::istreambuf_iterator<char>()};
     if (bytes.find("pixel.gif") == std::string::npos)
       fail("Charging cancellation committed a chapter without its image");
+    chapter.close();
+    if (bytes.find("Before") == std::string::npos) fail("Original charging fixture missing its text");
+    const auto receipt = cache + "/layout/prepared.bin";
+    if (!EpubReaderActivity::prepareBookWhileCharging(path, renderer, {}) || !Storage.exists(receipt.c_str()))
+      fail("Same-path replacement test needs a completed preparation receipt");
+    const auto source = "fs_" + path;
+    const auto time = std::filesystem::last_write_time(source);
+    if (std::filesystem::file_size(source) != std::filesystem::file_size("fs_/replacement.epub"))
+      fail("Replacement must keep its original size");
+    const auto progress = "fs_" + cache + "/progress.bin";
+    std::ofstream(progress, std::ios::binary) << "saved position";
+    std::filesystem::copy_file("fs_/replacement.epub", source, std::filesystem::copy_options::overwrite_existing);
+    std::filesystem::last_write_time(source, time);
+    if (!EpubReaderActivity::prepareBookWhileCharging(path, renderer, {})) fail("Replacement failed to prepare");
+    std::ifstream revised("fs_" + cache + "/layout/0/0.bin", std::ios::binary);
+    const std::string result{std::istreambuf_iterator<char>(revised), {}};
+    std::ifstream savedProgress(progress, std::ios::binary);
+    if (result.find("Second") == std::string::npos || result.find("Before") != std::string::npos ||
+        std::string(std::istreambuf_iterator<char>(savedProgress), {}) != "saved position")
+      fail("Same-path replacement retained old text or lost reading progress");
+    if (!EpubReaderActivity::prepareBookWhileCharging(path, renderer, {}, [](void*) { return false; }))
+      fail("An unchanged replacement entered the write path");
+    LOG_INF("SMOKE", "Same-size, same-timestamp EPUB replacement refreshed text and preserved progress");
     LOG_INF("SMOKE", "Simulator smoke test passed: charging cancellation preserved the image");
   }
 
@@ -8200,6 +8395,7 @@ class SimulatorSmokeTest {
 #if CROSSINK_APP_CAP_TOUCH
     const char* contextMenu = std::getenv("CROSSINK_SIMULATOR_SMOKE_CONTEXT_MENU_SYNC_RETURN");
     const bool fromLibrary = contextMenu && std::string_view(contextMenu) == "library";
+    const bool fromHome = contextMenu && std::string_view(contextMenu) == "home";
     const char* phase = std::getenv("CROSSINK_SIMULATOR_SMOKE_FILE_BROWSER_SYNC_PHASE");
     if (!phase) {
       const char* bookPath = std::getenv("CROSSINK_SIMULATOR_SMOKE_BOOK");
@@ -8220,11 +8416,33 @@ class SimulatorSmokeTest {
         }
         if (!RECENT_BOOKS.saveToFile()) fail("Cannot save Library sync fixture");
         activityManager.goToLibrary();
+      } else if (fromHome) {
+        RECENT_BOOKS.addOrUpdateBook(bookPath, "Sync EPUB", "", "", RecentBook::CoverState::Missing);
+        activityManager.goHome();
       } else {
         activityManager.goToFileBrowser(bookPath);
       }
       setenv("CROSSINK_SIMULATOR_SMOKE_FILE_BROWSER_SYNC_PHASE", "launch", 1);
       settleFrames = 4;
+      return;
+    }
+    if (std::string_view(phase) == "launch" && fromHome) {
+      if (!activityManager.isCurrentActivityNamed("Home")) fail("Expected Home before menu sync");
+      activityManager.requestUpdateAndWait();
+      const auto [x, y] = homeCoverTouchPoint(0);
+      mappedInputManager.simulatorInjectTouchDown(x, y);
+      activityManager.loop();
+      mappedInputManager.simulatorClearInputFrame();
+      delay(525);
+      activityManager.loop();
+      mappedInputManager.simulatorInjectTouchRelease(x, y);
+      activityManager.loop();
+      mappedInputManager.simulatorClearInputFrame();
+      setenv("CROSSINK_SIMULATOR_SMOKE_FILE_BROWSER_SYNC_PHASE", "drawer", 1);
+      inputScript = {render("Home cover menu opened", 4), assertActivity("FileBrowserAction")};
+      for (int row = 0; row < 3; ++row) addTap(mappedInputManager.menuButton(MappedInputManager::Button::Down));
+      inputScript.push_back(press(MappedInputManager::Button::Confirm));
+      scriptIndex = 0;
       return;
     }
     if (std::string_view(phase) == "launch" && fromLibrary) {
@@ -8303,9 +8521,12 @@ class SimulatorSmokeTest {
     }
     if (std::string_view(phase) == "network") {
       if (!activityManager.isCurrentActivityNamed("WifiSelection")) fail("Expected Wi-Fi selection after reboot");
-      const auto expectedOrigin = fromLibrary ? PendingOverlayOrigin::Library : PendingOverlayOrigin::FileBrowser;
+      const auto expectedOrigin = fromHome      ? PendingOverlayOrigin::Home
+                                  : fromLibrary ? PendingOverlayOrigin::Library
+                                                : PendingOverlayOrigin::FileBrowser;
       if (APP_STATE.pendingOverlayResume.origin != expectedOrigin ||
-          (!fromLibrary && APP_STATE.pendingOverlayResume.fileBrowserPath != "/books") ||
+          (fromHome && !APP_STATE.pendingOverlayResume.returnsToHomeAfterBookSync()) ||
+          (!fromHome && !fromLibrary && APP_STATE.pendingOverlayResume.fileBrowserPath != "/books") ||
           (fromLibrary && APP_STATE.pendingOverlayResume.libraryQuery != "Sync"))
         fail("Book list return route was lost across network reboot");
       setenv("CROSSINK_SIMULATOR_SMOKE_FILE_BROWSER_SYNC_PHASE", "returned", 1);
@@ -8318,6 +8539,15 @@ class SimulatorSmokeTest {
     if (!inputScript.empty()) {
       if (scriptIndex < inputScript.size()) runReaderInputScript();
       return;
+    }
+    if (fromHome) {
+      if (!activityManager.isCurrentActivityNamed("Home") ||
+          activityManager.getCurrentBookPath() != std::getenv("CROSSINK_SIMULATOR_SMOKE_BOOK"))
+        fail("Sync did not return to the Home book");
+      if (APP_STATE.pendingOverlayResume.origin != PendingOverlayOrigin::None)
+        fail("Home sync return route was not cleared");
+      LOG_INF("SMOKE", "Simulator smoke test passed: Home cover menu sync returns through both reboots");
+      std::_Exit(0);
     }
     if (fromLibrary) {
       auto* library = dynamic_cast<LibraryActivity*>(activityManager.simulatorCurrentActivity());
@@ -10673,6 +10903,9 @@ class SimulatorSmokeTest {
           break;
         }
         if (std::getenv("CROSSINK_READING_TEST_MENU") && Storage.exists("/expected-progress.json")) {
+          const bool recovery = std::getenv("CROSSINK_READING_TEST_COLD") &&
+                                !std::getenv("CROSSINK_READING_TEST_PERCENT_ONLY") &&
+                                !std::getenv("CROSSINK_READING_TEST_REMOTE_CLIPPING");
           if (Storage.exists("/menu-network-checked")) {
             if (!activityManager.isCurrentActivityNamed("Library") || APP_STATE.pendingOverlayResume.valid())
               fail("Completed menu sync did not return to Library");
@@ -10680,8 +10913,7 @@ class SimulatorSmokeTest {
             if (std::getenv("CROSSINK_READING_TEST_MENU_KEPT") && !SyncParked::empty())
               fail("Sync Book left the book's kept position");
             if (std::getenv("CROSSINK_READING_TEST_COLD")) {
-              const bool expected = !std::getenv("CROSSINK_READING_TEST_RECOVERY_CANCEL") &&
-                                    !std::getenv("CROSSINK_READING_TEST_PERCENT_ONLY");
+              const bool expected = recovery && !std::getenv("CROSSINK_READING_TEST_RECOVERY_CANCEL");
               if (writeProgressSnapshot("/read/unread.epub", "/unread-progress.json") != expected)
                 fail("Unread-book recovery must save only after a valid, confirmed remote position");
             }
@@ -10697,7 +10929,7 @@ class SimulatorSmokeTest {
           scriptIndex = 0;
           inputCompletionStep = SmokeStep::StatsUploadEmptyDone;
           inputScript.push_back(render("Selected book combined sync", 100));
-          if (std::getenv("CROSSINK_READING_TEST_COLD") && !std::getenv("CROSSINK_READING_TEST_PERCENT_ONLY")) {
+          if (recovery) {
             if (std::getenv("CROSSINK_READING_TEST_RECOVERY_CANCEL")) addTap(MappedInputManager::Button::Down);
             addTap(MappedInputManager::Button::Confirm);
             inputScript.push_back(render("Explicit remote progress recovery", 100));
@@ -11130,6 +11362,8 @@ class SimulatorSmokeTest {
           queueStep("Display status bar editor", SmokeStep::StatusBarEditor, 4);
           break;
         }
+
+        if (std::getenv("CROSSINK_SIMULATOR_SMOKE_HOME_COVER_MENUS")) verifyHomeCoverMenus();
 
         if (std::getenv("CROSSINK_SIMULATOR_SMOKE_HOME_THEMES")) {
           if (!mappedInputManager.hasHomeKey() || !mappedInputManager.hasTouchHardware())
@@ -11612,8 +11846,10 @@ class SimulatorSmokeTest {
           RenderLock lock;
           BookLoadingFeedback feedback;
           feedback.start();
-          if (!feedback.showIfPending(renderer)) fail("Book open omitted immediate loading feedback");
-          captureStatusBarScreen("book-loading-immediate");
+          if (feedback.showIfPending(renderer)) fail("Book loading refreshed before the delay");
+          delay(310);
+          if (!feedback.showIfPending(renderer)) fail("Slow book open omitted loading feedback");
+          captureStatusBarScreen("book-loading-delayed");
           if (feedback.showIfPending(renderer)) fail("Book loading feedback refreshed twice");
           const auto frameHash = []() {
             uint32_t hash = 2166136261U;
@@ -11627,11 +11863,13 @@ class SimulatorSmokeTest {
           const auto originalOrientation = renderer.getOrientation();
           for (const auto orientation : {GfxRenderer::Portrait, GfxRenderer::LandscapeClockwise,
                                          GfxRenderer::PortraitInverted, GfxRenderer::LandscapeCounterClockwise}) {
-            // Reproduce the old handoff: portrait Loading followed by rotated Indexing.
-            renderer.setOrientation(GfxRenderer::Portrait);
-            feedback.start();
-            feedback.showIfPending(renderer);
+            // EPUBs can wait for their layout check without painting Loading over Home.
             renderer.setOrientation(orientation);
+            feedback.start(ReaderOpeningNotice::IndexingOnly);
+            delay(310);
+            const uint32_t beforeIndexing = frameHash();
+            if (feedback.showIfPending(renderer) || frameHash() != beforeIndexing)
+              fail("EPUB cache lookup painted Loading");
             feedback.showIndexing(renderer);
             char capture[48];
             snprintf(capture, sizeof(capture), "book-indexing-orientation-%d", static_cast<int>(orientation));
@@ -11639,11 +11877,11 @@ class SimulatorSmokeTest {
             const uint32_t actualFrame = frameHash();
             renderer.clearScreen();
             GUI.drawPopup(renderer, tr(STR_INDEXING));
-            if (actualFrame != frameHash()) fail("Indexing retained pixels from the previous notice");
+            if (actualFrame != frameHash()) fail("Indexing retained pixels from the previous screen");
             if (feedback.showIfPending(renderer)) fail("Loading replaced Indexing");
           }
           renderer.setOrientation(originalOrientation);
-          LOG_INF("SMOKE", "Immediate book loading feedback passed");
+          LOG_INF("SMOKE", "Delayed book loading and EPUB indexing feedback passed");
         }
         activityManager.goToFileBrowser("/books");
         queueStep("File Browser", SmokeStep::FileBrowser);

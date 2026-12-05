@@ -174,7 +174,7 @@ void clean(const SdCardFont& f) {
 
 // Synthetic .cpfont fixture: 320 covered BMP glyphs and two 320-entry class
 // tables (five blocks). The last 65 entries repeat valid classes.
-void kernFixture(const std::string& path, uint8_t classes = 255) {
+void kernFixture(const std::string& path, uint8_t classes = 255, bool sparseLayout = false) {
   constexpr uint32_t count = 320;
   std::vector<uint8_t> bytes(64, 0);
   std::memcpy(bytes.data(), "CPFONT\0\0", 8);
@@ -205,7 +205,10 @@ void kernFixture(const std::string& path, uint8_t classes = 255) {
     }
   }
   for (uint32_t l = 0; l < classes; ++l)
-    for (uint32_t rr = 0; rr < classes; ++rr) bytes.push_back(static_cast<uint8_t>(int((l + rr) % 11) - 5));
+    for (uint32_t rr = 0; rr < classes; ++rr) {
+      const int value = sparseLayout ? (l == 254 && rr == 254 ? 127 : 0) : int((l + rr) % 11) - 5;
+      bytes.push_back(static_cast<uint8_t>(value));
+    }
   const EpdLigaturePair lig{(0x100u << 16) | 0x101u, 0x102};
   append(bytes, &lig, sizeof(lig));
   bytes.push_back(0x80);
@@ -219,6 +222,71 @@ std::string kernText(uint32_t first, uint32_t count) {
     text.push_back(char(0x80 | (cp & 63)));
   }
   return text;
+}
+void layoutKernChecks(const std::string& path) {
+  kernFixture(path, 32);
+  SdCardFont font;
+  assert(font.load(path.c_str()));
+  const auto text = kernText(0x100, 34);
+  font.beginLayoutKerning();
+  assert(font.buildAdvanceTable(text.c_str(), 1) == 0);
+  const auto bytes = arrayBytes();
+  const auto tableBytes = font.layoutKernBytes_;
+  assert(tableBytes > 0 && tableBytes <= 2 * (33 + 32 * 32));
+  const int reads = readCalls;
+  for (uint32_t l = 0; l < 32; ++l) {
+    const auto left = font.getLayoutMetrics(0x100 + l, 0);
+    assert(left.leftClass == l + 1 && left.advanceX == 16 + l);
+    for (uint32_t r = 0; r < 32; ++r) {
+      const auto right = font.getLayoutMetrics(0x100 + r, 0);
+      assert(right.rightClass == r + 1);
+      assert(font.getLayoutKerning(0, left.leftClass, right.rightClass) == std::max(0, int((l + r) % 11) - 5));
+    }
+  }
+  assert(readCalls == reads);
+  const auto badClass = font.getLayoutMetrics(0x120, 0);
+  assert(badClass.leftClass == 0 && badClass.rightClass == 0);
+  assert(font.getLayoutKerning(0, 33, 1) == 0 && font.getLayoutKerning(0, 1, 33) == 0);
+
+  font.releaseLayoutKerning();
+  assert(font.layoutKernBytes_ == 0 && arrayBytes() + tableBytes == bytes);
+  assert(font.getAdvance(0x107, 0) == 23 && font.getLayoutKerning(0, 8, 1) == 0);
+  const auto heap = freeHeap;
+  freeHeap = 32 * 1024;
+  font.beginLayoutKerning();
+  assert(font.buildAdvanceTable(text.c_str(), 1) == 0);
+  assert(font.layoutKernBytes_ == 0 && font.getAdvance(0x107, 0) == 23);
+  font.releaseLayoutKerning();
+  freeHeap = heap;
+  font.beginLayoutKerning();
+  assert(font.buildAdvanceTable(text.c_str(), 1) == 0);
+  assert(font.layoutKernBytes_ == tableBytes && font.getLayoutKerning(0, 8, 1) == 2);
+  font.freeAll();
+  clean(font);
+
+  // A sparse row at both maximum class IDs uses extended delta and value
+  // bytes. Interior empty rows and absent columns must keep their boundaries.
+  kernFixture(path, 255, true);
+  assert(font.load(path.c_str()));
+  const auto tail = kernText(0x1FD, 2);
+  font.beginLayoutKerning();
+  assert(font.buildAdvanceTable(tail.c_str(), 1) == 0);
+  assert(font.getLayoutMetrics(0x1FE, 0).leftClass == 255);
+  assert(font.getLayoutKerning(0, 255, 255) == 127);
+  assert(font.getLayoutKerning(0, 255, 254) == 0 && font.getLayoutKerning(0, 254, 255) == 0);
+  assert(font.layoutKernBytes_ == 2 * 256 + 4);
+  font.freeAll();
+  clean(font);
+
+  // Full positive sparse payload exceeds the aggregate cap, even for one style.
+  kernFixture(path);
+  assert(font.load(path.c_str()));
+  font.beginLayoutKerning();
+  assert(font.buildAdvanceTable(text.c_str(), 1) == 0);
+  assert(font.layoutKernBytes_ == 0 && font.getAdvance(0x107, 0) == 23);
+  font.freeAll();
+  clean(font);
+  std::printf("Layout kerning fixture: %zu B for 32 classes; cached pair reads=0\n", size_t(tableBytes));
 }
 void streamingChecks(const std::string& path) {
   kernFixture(path);
@@ -372,6 +440,23 @@ void incrementalChecks(const std::string& path) {
     assert(font.prewarmCodepoints(nullptr, 0, 1, false, false) == 0);
     assert(arrayCalls == 0);  // covered mini + loaded ligatures/kern need no scratch allocation
     std::puts("Incremental cpfont: ABC -> ABCD reads only D (2 reads); repeated ABCD needs 0 reads");
+  }
+  {
+    // The union metadata fits, but its five bitmap bytes no longer fit above
+    // the reserve. A cold D + replacement rebuild still fits. Simulate the
+    // allocation pressure appearing at the exact bitmap admission point.
+    SdCardFont font;
+    assert(font.load(path.c_str()));
+    assert(font.prewarm("ABC", 1) == 0);
+    readCalls = 0;
+    freeHeapProbe = []() -> uint32_t { return readCalls == 0 ? freeHeap : 40U * 1024U + 2U; };
+    assert(font.prewarm("D", 1) == 0 && !font.lastPrewarmFailed());
+    freeHeapProbe = nullptr;
+    const auto* data = font.getEpdFont()->data;
+    assert(font.styles_[0].miniGlyphCount == 2);
+    const auto* glyph = font.getEpdFont()->findGlyph(decoded, 'D');
+    assert(glyph && data->bitmap[glyph->dataOffset] == 0x80);
+    assert(openFiles == 0);
   }
   // Fail every array allocation and file read in an extension. The published
   // metadata/pixels and their addresses must remain intact until a retry succeeds.
@@ -974,6 +1059,7 @@ void contentSizeChecks(const std::string& path) {
   assert(manager.loadFamilyClosest(family, renderer, 16));
   assert(readCalls == expectedReads);
   const int highId = manager.getFontId(family.name);
+  assert(!manager.hasMissingContentSizes());
   size_t scratchOwners = 0, scratchBorrowers = 0;
   for (const auto& [id, font] : renderer.getSdCardFonts()) {
     if (!font->leanContent_) continue;
@@ -1007,6 +1093,7 @@ void contentSizeChecks(const std::string& path) {
   assert(manager.loadFamilyClosest(family, renderer, 16));
   const int lowId = manager.getFontId(family.name);
   assert(lowId != highId && renderer.getFontMap().size() == 1);
+  assert(manager.hasMissingContentSizes() && !renderer.getFontMap().count(highId));
   assert(manager.matchesContentSizeRequests(family));  // Remembers skipped requests too.
   manager.setContentSizeScales({128, 192});
   freeHeap = 1024 * 1024;
@@ -1017,10 +1104,15 @@ void contentSizeChecks(const std::string& path) {
   maxAllocHeap = 49 * 1024;  // Fragmented heap must also decline optional sizes.
   assert(manager.loadFamilyClosest(family, renderer, 16));
   assert(manager.getFontId(family.name) == lowId && renderer.getFontMap().size() == 1);
+  assert(manager.hasMissingContentSizes());
   manager.unloadAll(renderer);
+  assert(!manager.hasMissingContentSizes());
+  // Returning from the picker leaves enough headroom to recover the exact
+  // original identity, so the old section can still use its cached layout.
   maxAllocHeap = 1024 * 1024;
   assert(manager.loadFamilyClosest(family, renderer, 16));
-  assert(manager.getFontId(family.name) == highId);
+  assert(manager.getFontId(family.name) == highId && renderer.getFontMap().count(highId));
+  assert(!manager.hasMissingContentSizes());
   manager.unloadAll(renderer);
   // Real byte costs admit small fonts that the old fixed 12KB allowance
   // rejected, while still leaving the full 96KB/48KB reserves.
@@ -1169,6 +1261,7 @@ int main() {
   std::filesystem::create_directories(dir);
   const auto path = (dir / "test.cpfont").string();
   upstreamFontTests(path);
+  layoutKernChecks(path);
   const auto bmp = table({{0, 2}, {0x41, 0x44}, {0xFFFD, 0xFFFF}});
   const auto mixed =
       table({{0x41, 0x44}, {0x4E00, 0x4E02}, {0xFFFD, 0xFFFF}, {0x10000, 0x10002}, {0x10FFFF, 0x10FFFF}});

@@ -599,6 +599,13 @@ def run_smoke(args: argparse.Namespace) -> int:
                                  '<body><p>Before</p><img src="pixel.gif" alt="Unavailable image"/><p>After</p></body></html>')
                 archive.writestr("pixel.gif", bytes.fromhex(
                     "47494638396101000100800000000000ffffff21f90401000000002c000000000100010000020144003b"))
+            with zipfile.ZipFile(temp_root / "fs_" / "charging-image.epub") as src, \
+                    zipfile.ZipFile(temp_root / "fs_" / "replacement.epub", "w") as dst:
+                for member in src.infolist():
+                    data = src.read(member)
+                    if member.filename == "chapter.xhtml":
+                        data = data.replace(b"Before", b"Second")
+                    dst.writestr(member, data)
         if args.wifi_transmit_power:
             env["CROSSINK_SIMULATOR_SMOKE_WIFI_POWER"] = "1"
         if args.image_display:
@@ -653,6 +660,8 @@ def run_smoke(args: argparse.Namespace) -> int:
             env["CROSSINK_SIMULATOR_SMOKE_MENU_ORIENTATION"] = "1"
         if args.home_swipe:
             env["CROSSINK_SIMULATOR_SMOKE_HOME_SWIPE"] = "1"
+        if args.home_cover_menus:
+            env["CROSSINK_SIMULATOR_SMOKE_HOME_COVER_MENUS"] = "1"
         if args.home_themes:
             env["CROSSINK_SIMULATOR_SMOKE_HOME_THEMES"] = "1"
         if args.theme:
@@ -896,7 +905,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--calibre-batch", action="store_true",
                         help="Run the Calibre batch summary screenshot test instead of the normal smoke sequence")
     parser.add_argument("--screenshot-out", help="Copy any screenshots taken during the run into this directory before cleanup")
-    parser.add_argument("--context-menu-sync-return", choices=["file-browser", "library"], help="Check context-menu sync return across network reboots")
+    parser.add_argument("--context-menu-sync-return", choices=["file-browser", "library", "home"], help="Check context-menu sync return across network reboots")
     parser.add_argument("--file-browser-sync-return", action="store_true", help="Check browser sync return across network reboots")
     parser.add_argument("--reader-top-drawer", action="store_true", help="Check capability-based reader top drawer, details/light controls, dismissal, bottom menu and Home action")
     parser.add_argument("--frontlight-sync", action="store_true", help="Check frontlight sync outside the reader with stats enabled and disabled (X4 Pro)")
@@ -914,6 +923,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--interval-layout", action="store_true", help="Check interval picker spacing and touch targets in all rotations and UI scales; captures via --about-captures")
     parser.add_argument("--menu-orientation", action="store_true", help="Check physical menu labels/actions in all rotations independently of reader preferences; captures via --about-captures")
     parser.add_argument("--home-swipe", action="store_true", help="Check bottom-edge Home swipes, ordinary list swipes, and reader menu gestures on touch devices")
+    parser.add_argument("--home-cover-menus", action="store_true", help="Check long-pressing Home covers in all themes (X4 Pro)")
     parser.add_argument("--home-themes", action="store_true", help="Compare drawer theme changes with fresh Home renders (X4 Pro)")
     parser.add_argument("--no-build", dest="build", action="store_false", help="Run the existing simulator binary")
     parser.add_argument("--window", dest="headless", action="store_false", help="Show the SDL window instead of using dummy video")

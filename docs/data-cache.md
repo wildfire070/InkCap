@@ -9,9 +9,13 @@ A cache is a saved copy of work the reader has already done, so it does not have
 
 Everything is kept in a hidden folder called `.crosspoint` on the SD card. It holds the caches and also your personal data: settings, reading progress, bookmarks, clippings, reading stats, and saved Wi-Fi networks. CrossInk does not change the contents of your book files.
 
+Each EPUB keeps its cached pages and images alongside its reading progress in `/.crosspoint/epub_<hash>/`. Firmware updates can reuse compatible cached files.
+
 ## Preparing books while charging
 
-On an Xteink X3/X4 or a PSRAM reader, open **Settings > System > Prepare Books While Charging > Select Folder**. Plug in the reader and put it to sleep. An **Indexing** indicator appears while the reader prepares EPUBs in that folder and its visible subfolders, up to 15 levels below the selected folder. Waking or unplugging stops preparation and saves any finished pages in the chapter being built. In Incremental mode, you can read those cached pages while the indexer catches up. The next charging session still looks for new EPUBs. It checks one completion record per prepared book against the current layout and the chapter directory entries. It opens chapter caches individually when the record is missing or no longer matches. Choose **Off** in the same setting to clear the folder.
+On an Xteink X3/X4 or a PSRAM reader, open **Settings > System > Prepare Books While Charging > Select Folder**. Plug in the reader and put it to sleep. An **Indexing** indicator appears while the reader prepares EPUBs. It starts with the current or most recently opened EPUB, even if it is outside the selected folder. Then it prepares the other EPUBs in the selected folder and its visible subfolders, up to 15 levels below the selected folder. Waking or unplugging stops preparation and saves any finished pages in the chapter being built. In Incremental mode, you can read those cached pages while the indexer catches up. The next charging session still looks for new EPUBs. It checks one completion record per prepared book against the current layout and the chapter directory entries. It opens chapter caches individually when the record is missing or no longer matches. Choose **Off** in the same setting to clear the folder.
+
+Eligible Sync on Sleep transfers run before folder preparation. An unchanged prepared folder needs no indexing writes or temporary screen snapshot. Preparation reserves 1 MiB of SD space and stops after a storage write failure.
 
 Cable insertion leaves the sleep screen in place on X3 and X4 while preparation runs. Picco redraws the sleep screen to show its charging indicator. On X3 and X4, preparation waits for a normal boot if the reader was last restarted into a network screen.
 
@@ -61,7 +65,7 @@ that counter set's cloud totals stay at the previously reached values.
 
 The Library screen lists the books on your SD card. See the [User Guide](./user-guide.md#34-library-screen) for how to search, sort, and use it. This section covers what it saves.
 
-To make the Library fast, CrossInk keeps an index of your books (titles, authors, file locations, and sort order) in `.crosspoint`. It checks the index against the SD card on the first visit after the reader starts, after you change files in the File Browser, and after a download or file transfer. Other visits reuse the saved index. If you changed files from a computer while the reader stayed on or asleep, choose **Refresh Library** to scan the card again.
+To make the Library fast, CrossInk keeps an index of your books (titles, authors, file locations, and sort order) in `.crosspoint`. It checks the index against the SD card on the first visit after the reader starts, after you change files in the File Browser, and after a download or file transfer. Other visits reuse the saved index. If you changed files from a computer while the reader stayed on or asleep, choose **Refresh Library** to scan the card again. The automatically generated `My Clippings.txt` and `crash_report.txt` at the SD card root stay out of Library and next-book suggestions. You can still open them in **Browse Files**.
 
 - If a Library refresh is interrupted, run **Refresh Library** again to finish updating the list.
 - **Library Settings > Use Book Metadata** chooses between the title and author inside each EPUB and the filename. TXT, Markdown, and XTC files always use the filename.

@@ -169,12 +169,7 @@ void BookStatsActivity::applyCompletedState(const bool completed) {
   stats.isCompleted = completed;
   if (completed) {
     globalStats.completedBooks++;
-    if (!stats.finishedDateManual && !stats.finishedDate.isValid()) {
-      ReadingStatsDateTime now;
-      if (getCurrentLocalReadingStatsDateTime(now)) {
-        stats.finishedDate = now.date;
-      }
-    }
+    stats.ensureFinishedDate();
   } else if (globalStats.completedBooks > 0) {
     globalStats.completedBooks--;
   }
@@ -212,7 +207,7 @@ void BookStatsActivity::clearEditedDate(const bool finishedField) {
 }
 
 bool BookStatsActivity::shouldClearDateOnAdjust(const ReadingStatsDate& date, const bool finishedField,
-                                                const int fieldIndex, const int delta) const {
+                                                const int fieldIndex, const int delta) {
   if (!date.isValid()) {
     return false;
   }

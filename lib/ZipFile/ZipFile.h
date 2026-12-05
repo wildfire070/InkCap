@@ -119,8 +119,8 @@ class ZipFile {
   bool loadFileStatSlim(const char* filename, FileStatSlim* fileStat);
   long getDataOffset(const FileStatSlim& fileStat);
   bool loadZipDetails();
-  bool streamMember(const char* filename, const FileStatSlim& member, Print& out, size_t chunkSize,
-                    bool allowEarlyStop, uint32_t started);
+  bool streamMember(const char* filename, const FileStatSlim& member, Print& out, size_t chunkSize, bool allowEarlyStop,
+                    uint32_t started);
   bool enumerateFilePathsImpl(void* context, void (*callback)(void*, std::string_view));
 
  public:
@@ -138,6 +138,8 @@ class ZipFile {
   // Does NOT parse the full central directory -- safe to call on a large
   // real EPUB, unlike loadAllFileStatSlims() (see its own OOM warning).
   bool isStructurallyValid();
+  // Fingerprints member names and their ZIP CRCs without inflating book content.
+  bool directoryFingerprint(uint64_t& hash, bool (*cancel)(void*) = nullptr, void* context = nullptr);
   bool loadAllFileStatSlims();
   bool getInflatedFileSize(const char* filename, size_t* size);
   // A size/read pair for one member of an explicitly open archive. Search in

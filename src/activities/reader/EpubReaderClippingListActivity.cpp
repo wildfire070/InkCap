@@ -190,10 +190,10 @@ int EpubReaderClippingListActivity::getDetailTextWidth() const {
 
 int EpubReaderClippingListActivity::getDetailLinesPerPage() const {
   const Rect safe = UITheme::getInstance().getScreenSafeArea(renderer, true, false);
-  const auto& metrics = UITheme::getInstance().getMetrics();
   const int lineStep = renderer.getLineHeight(renderer.filenameFontId(UI_10_FONT_ID)) + DETAIL_LINE_GAP;
 #if CROSSINK_APP_CAP_TOUCH
   if (mappedInput.hasTouchHardware()) {
+    const auto& metrics = UITheme::getInstance().getMetrics();
     const Rect header = clippingHeaderRect(renderer, safe, mappedInput);
     const auto actions = touchDetailActions(safe, metrics);
     const int textStart = header.y + header.height + metrics.verticalSpacing;
@@ -598,7 +598,6 @@ void EpubReaderClippingListActivity::renderDetail() {
   const int contentX = safe.x;
   const int contentWidth = safe.width;
   const int contentY = safe.y;
-  const auto& metrics = UITheme::getInstance().getMetrics();
 
   const char* chapter = tr(STR_CLIPPINGS);
   const Clipping* selectedClipping =
@@ -609,6 +608,7 @@ void EpubReaderClippingListActivity::renderDetail() {
 
   int textStartY = DETAIL_START_Y + contentY;
 #if CROSSINK_APP_CAP_TOUCH
+  const auto& metrics = UITheme::getInstance().getMetrics();
   const bool showTouchControls = mappedInput.hasTouchHardware();
   TouchActionButtons::Layout actions;
   if (showTouchControls) {
@@ -686,7 +686,6 @@ void EpubReaderClippingListActivity::render(RenderLock&&) {
     return;
   }
 
-  const auto& metrics = UITheme::getInstance().getMetrics();
   const Rect safe = UITheme::getInstance().getScreenSafeArea(renderer, true, false);
   const Rect header = clippingHeaderRect(renderer, safe, mappedInput);
   if (mappedInput.hasTouchHardware()) {

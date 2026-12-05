@@ -93,17 +93,23 @@ constexpr uint32_t SECTION_CACHE_MAGIC = 0x535843FF;  // bytes: 0xFF, "CXS"
 // v122 (upstream): Prefer bounded EPUB table layout on ESP32-C3.
 // v124 (upstream): Keep wide EPUB tables in a grid -- jumps from v122, no v123 landed here.
 // v125 (upstream): Keep EPUB words joined across publisher page markers.
-constexpr uint8_t SECTION_FILE_VERSION = 125;
+// v126 (upstream): Keep EPUB chapter image proportions inside CSS bounds.
+// v127 (upstream): Preserve spaces after kerned SD-font words.
+constexpr uint8_t SECTION_FILE_VERSION = 127;
 // Suspended incremental build: valid pages plus LUTs and a parse-watermark trailer.
 // Change this with layout or payload changes so stale partial pages cannot resume
 // under a different layout contract.
-constexpr uint8_t SECTION_FILE_PARTIAL_VERSION = 0xEE;
+constexpr uint8_t SECTION_FILE_PARTIAL_VERSION = 0x82;
 constexpr uint32_t SHAPING_STAMP_MAGIC = 0x31524853;  // "SHR1"
 constexpr uint32_t SHAPING_STAMP_BYTES = 7 * sizeof(uint32_t);
 
 uint32_t wordLayoutIdentity(const ReaderRenderSpec& spec, const std::string& language) {
   uint32_t identity = spec.hyphenationEnabled ? Hyphenator::patternIdentity(language) : 0u;
   if (spec.focusReadingEnabled) identity ^= FocusReading::LAYOUT_IDENTITY;
+  // Existing EPUB overrides now apply to prose only. Invalidate only affected
+  // layouts, including suspended sections; Book's Style and styles-off are unchanged.
+  if (spec.embeddedStyle && spec.paragraphAlignment != static_cast<uint8_t>(CssTextAlign::None))
+    identity ^= 0x50414C31u;
 #if CROSSINK_SCALABLE_FONTS
   // Cached drop caps store their source font size and the width reserved for wrapping.
   if (spec.embeddedStyle && spec.renderMode != EpubRenderMode::Light) identity ^= 0xD40C4401u;
@@ -560,20 +566,30 @@ bool Section::loadSectionFile(const ReaderRenderSpec& spec, bool* layoutMismatch
       return false;
     }
 
-    if (spec.fontId != fileFontId || spec.lineCompression != fileLineCompression ||
-        spec.extraParagraphSpacing != fileExtraParagraphSpacing ||
-        spec.forceParagraphIndents != fileForceParagraphIndents || spec.paragraphAlignment != fileParagraphAlignment ||
-        spec.viewportWidth != fileViewportWidth || spec.viewportHeight != fileViewportHeight ||
-        spec.hyphenationEnabled != fileHyphenationEnabled ||
-        fileWordLayoutIdentity != wordLayoutIdentity(spec, epub->getLanguage()) ||
-        spec.embeddedStyle != fileEmbeddedStyle || spec.imageRendering != fileImageRendering ||
-        spec.focusReadingEnabled != fileFocusReadingEnabled || spec.guideReadingEnabled != fileGuideReadingEnabled ||
-        spec.ruled != fileRuled || spec.wordSpacing != fileWordSpacing ||
-        spec.characterSpacing != fileCharacterSpacing || static_cast<uint8_t>(spec.renderMode) != fileRenderMode ||
-        spec.publisherFonts != filePublisherFonts || spec.publisherFontSignature != filePublisherFontSignature) {
+    const auto changed = [](const bool different, [[maybe_unused]] const char* field) {
+      if (different) LOG_INF("SCT", "Cached chapter layout changed: %s", field);
+      return different;
+    };
+    if (changed(spec.fontId != fileFontId, "font") ||
+        changed(spec.lineCompression != fileLineCompression, "line height") ||
+        changed(spec.extraParagraphSpacing != fileExtraParagraphSpacing, "paragraph spacing") ||
+        changed(spec.forceParagraphIndents != fileForceParagraphIndents, "paragraph indents") ||
+        changed(spec.paragraphAlignment != fileParagraphAlignment, "alignment") ||
+        changed(spec.viewportWidth != fileViewportWidth || spec.viewportHeight != fileViewportHeight, "page size") ||
+        changed(spec.hyphenationEnabled != fileHyphenationEnabled, "hyphenation") ||
+        changed(fileWordLayoutIdentity != wordLayoutIdentity(spec, epub->getLanguage()), "word layout") ||
+        changed(spec.embeddedStyle != fileEmbeddedStyle, "book styles") ||
+        changed(spec.imageRendering != fileImageRendering, "images") ||
+        changed(spec.focusReadingEnabled != fileFocusReadingEnabled, "Focus Reading") ||
+        changed(spec.guideReadingEnabled != fileGuideReadingEnabled, "Guide Reading") ||
+        changed(spec.ruled != fileRuled, "ruled lines") ||
+        changed(spec.wordSpacing != fileWordSpacing, "word spacing") ||
+        changed(spec.characterSpacing != fileCharacterSpacing, "character spacing") ||
+        changed(static_cast<uint8_t>(spec.renderMode) != fileRenderMode, "render mode") ||
+        changed(spec.publisherFonts != filePublisherFonts || spec.publisherFontSignature != filePublisherFontSignature,
+                "publisher fonts")) {
       file.close();
       if (layoutMismatch) *layoutMismatch = true;
-      LOG_ERR("SCT", "Deserialization failed: Parameters do not match");
       resetLoadedCacheState();
       return false;
     }
@@ -1061,6 +1077,11 @@ bool Section::createSectionFile(const ReaderRenderSpec& spec, const std::functio
     ~ClearPageWriteBuffer() { buffer = nullptr; }
   } clearPageWriteBuffer{fullBuildPageWriteBuffer_};
 
+  auto* layoutFontCache = renderer.getFontCacheManager();
+  if (layoutFontCache) layoutFontCache->beginSdLayoutKerning(fontId);
+  const ScopedCleanup releaseLayoutKerning{[layoutFontCache] {
+    if (layoutFontCache) layoutFontCache->releaseSdLayoutKerning();
+  }};
   ChapterHtmlSlimParser visitor(
       *epub, parsePath, renderer, fontId, lineCompression, extraParagraphSpacing, forceParagraphIndents,
       paragraphAlignment, viewportWidth, viewportHeight, hyphenationEnabled, effectiveFocusReadingEnabled,
@@ -1515,7 +1536,7 @@ bool Section::startBuild(const ReaderRenderSpec& spec, const SectionBuildOptions
     if (ctx->cssParser) {
       const bool cssCacheExisted = ctx->cssParser->hasCache();
       const auto cssHeapBefore = MemoryBudget::snapshot();
-      const bool cssLoaded = ctx->cssParser->loadFromCache();
+      const bool cssLoaded = ctx->cssParser->loadFromCache(CssParser::CacheLoadMode::PrioritizeLayoutHeap);
       const auto cssHeapAfter = MemoryBudget::snapshot();
       LOG_DBG("SCT", "CSS cache load: ok=%u partial=%u rules=%u free=%u->%u delta=%d maxAlloc=%u->%u delta=%d",
               cssLoaded ? 1U : 0U, ctx->cssParser->isCachePartial() ? 1U : 0U,
@@ -1602,6 +1623,7 @@ bool Section::startBuild(const ReaderRenderSpec& spec, const SectionBuildOptions
   ComplexShaper::setDocumentLanguage(epub->getLanguage().c_str());
 #endif
   build_ = std::move(ctx);
+  if (auto* cache = renderer.getFontCacheManager()) cache->beginSdLayoutKerning(fontId);
   buildSetupTransferred = true;
   build_->parser->setRuled(spec.ruled);
   build_->parser->setPublisherFonts(spec.publisherFonts);
@@ -1981,6 +2003,7 @@ bool Section::finalizeBuild() {
   }
 
   const bool committed = commitBuildFile(SECTION_FILE_VERSION, 0, 0);
+  if (auto* cache = renderer.getFontCacheManager()) cache->releaseSdLayoutKerning();
   if (build_->cssParser) build_->cssParser->clear();
   if (!build_->reusedHtml && Storage.exists(build_->tmpHtmlPath.c_str())) {
     Storage.remove(build_->tmpHtmlPath.c_str());
@@ -2000,8 +2023,13 @@ bool Section::finalizeBuild() {
   return true;
 }
 
+void Section::keepReplacementLayoutOnSuspend() {
+  if (build_) build_->keepReplacementLayoutOnSuspend = true;
+}
+
 void Section::suspendBuild(const bool replaceIncompatibleLayout) {
   if (!build_) return;
+  if (auto* cache = renderer.getFontCacheManager()) cache->releaseSdLayoutKerning();
 
   if (build_->parser->wasMalformedMarkupTruncated()) build_->parser->releaseInputFile();
   const auto sourceCheck =
@@ -2029,7 +2057,8 @@ void Section::suspendBuild(const bool replaceIncompatibleLayout) {
   // Only worth persisting if this build produced pages a pre-existing partial doesn't
   // already cover; otherwise keep the older (bigger) partial and just drop the tmp.
   const bool mayReplaceCache =
-      !build_->previousCacheCandidate || (replaceIncompatibleLayout && !build_->previousCacheCompatible);
+      !build_->previousCacheCandidate ||
+      ((replaceIncompatibleLayout || build_->keepReplacementLayoutOnSuspend) && !build_->previousCacheCompatible);
   const bool worthKeeping = !build_->pageCompletionFailed && builtPageCount_ > 0 &&
                             (partial_ ? builtPageCount_ > partialPageCount_ : mayReplaceCache);
 
@@ -2093,6 +2122,7 @@ void Section::restoreFailedBuildState(const BuildContext& context) {
 
 void Section::abandonBuild() {
   if (!build_) return;
+  if (auto* cache = renderer.getFontCacheManager()) cache->releaseSdLayoutKerning();
   if (build_->parser) {
     build_->parser->abortParse();
   }
