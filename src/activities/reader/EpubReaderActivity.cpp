@@ -14,6 +14,8 @@
 #include <Epub/PreparedEpubLayout.h>
 #include <Epub/SpineSizeLookup.h>
 #include <Epub/blocks/TextBlock.h>
+#include <Epub/css/CssCacheSource.h>
+#include <Epub/css/CssParser.h>
 #include <Epub/hyphenation/Hyphenator.h>
 #include <FontCacheManager.h>
 #include <FsHelpers.h>
@@ -21,6 +23,7 @@
 #include <HalDisplay.h>
 #include <HalPowerManager.h>
 #include <HalStorage.h>
+#include <ZipFile.h>
 #if CROSSINK_SCALABLE_FONTS
 #include <HalScalableFont.h>
 #endif
@@ -2392,7 +2395,6 @@ void EpubReaderActivity::onEnter() {
   captureGlobalReaderSettings();
   loadBookReaderSettings();
   ReaderUtils::applyOrientation(renderer, SETTINGS.orientation);
-  showOpeningFeedback();
   epub->setupCacheDir();
   currentStatus = Ao3Librarian::getBookStatus(epub->getCachePath());
   // AO3 library: if this book was opened from the AO3 library, remember the library's
@@ -2404,10 +2406,8 @@ void EpubReaderActivity::onEnter() {
     GfxRenderer::FrameBufferLoan loan(renderer);
     epub->ensureOptimizerImageIndex();
   }
-  showOpeningFeedback();
   sdFontSystem.setSettingsPersistenceCallback(persistReaderSdFontSettingsForBook, this);
   ensureReaderSdFontLoaded(renderer, epub.get());
-  showOpeningFeedback();
   ImageBlock::clearSessionRenderFailures();
   ImageBlock::setExtractor(
       epub.get(),
@@ -2426,7 +2426,6 @@ void EpubReaderActivity::onEnter() {
 
   BOOKMARKS.loadForBook(epub->getPath(), epub->getTitle(), epub->getAuthor(), "epub");
   CLIPPINGS.loadForBook(epub->getPath(), epub->getTitle(), epub->getAuthor(), "epub");
-  showOpeningFeedback();
 
   uint16_t restartPageBuildSpine = UINT16_MAX;
   uint16_t restartPageBuildTarget = 0;
@@ -2572,17 +2571,18 @@ void EpubReaderActivity::onEnter() {
   // Save current epub as last opened epub and add to recent books
   APP_STATE.openEpubPath = epub->getPath();
   APP_STATE.saveToFile();
-  const RecentBook::CoverState coverState =
-      epub->hasCoverImage() ? RecentBook::CoverState::Unknown : RecentBook::CoverState::Missing;
-  if (!skipRecentBookUpdateOnEntry) {
-    RECENT_BOOKS.addOrUpdateBook(epub->getPath(), epub->getTitle(), epub->getAuthor(),
-                                 coverState == RecentBook::CoverState::Missing ? "" : epub->getThumbBmpPath(),
-                                 coverState);
-  }
+  if (!skipRecentBookUpdateOnEntry) updateRecentBookEntry();
 
-  showOpeningFeedback();
   // Trigger first update
   requestUpdate();
+}
+
+void EpubReaderActivity::updateRecentBookEntry() const {
+  const RecentBook::CoverState coverState =
+      epub->hasCoverImage() ? RecentBook::CoverState::Unknown : RecentBook::CoverState::Missing;
+  RECENT_BOOKS.addOrUpdateBook(epub->getPath(), epub->getTitle(), epub->getAuthor(),
+                               coverState == RecentBook::CoverState::Missing ? "" : epub->getThumbBmpPath(),
+                               coverState);
 }
 
 void EpubReaderActivity::onExit() {
@@ -3238,7 +3238,9 @@ void EpubReaderActivity::runBackgroundSectionBuildStep() {
       if (!queueProgressSave(currentSpineIndex, section->currentPage, section->pageCount)) {
         queueProgressSaveError();
       }
-      chapterCountRefreshPending = true;
+      // Without a grayscale window that preserves the page, its normal
+      // redraw will show the final chapter count.
+      chapterCountRefreshPending = !presentedPageUsesGrayscale || renderer.canUpdateGrayscaleWindow();
       lastIdleIndexMs = millis();
     }
   }
@@ -3342,11 +3344,12 @@ void EpubReaderActivity::idlePrewarmTtf(const int fontId, FontCacheManager& mana
   // Called with RenderLock held after foreground input handling. No font/page
   // pointers in the job are borrowed across ticks; every render starts a new job.
   if (!idleTtfReady.load(std::memory_order_relaxed) || !section || section.get() != idleTtfSection ||
-      currentSpineIndex != idleTtfSpine || section->currentPage != idleTtfVisiblePage || fontId != idleTtfFont ||
+      !idleTtfLookahead.matches(currentSpineIndex, section->currentPage) || fontId != idleTtfFont ||
       section->isBuilding() || activeFootnotePreview || automaticPageTurnActive || !renderer.hasFrameBuffer() ||
-      pageBufferStale.load(std::memory_order_relaxed) || idleTtfOffset > 5 ||
-      idleTtfVisiblePage + idleTtfOffset >= section->pageCount)
+      pageBufferStale.load(std::memory_order_relaxed))
     return;
+  const int targetPage = idleTtfLookahead.targetPage(section->pageCount);
+  if (targetPage < 0) return;
 
   struct Slice {
     EpubReaderActivity* reader;
@@ -3370,7 +3373,7 @@ void EpubReaderActivity::idlePrewarmTtf(const int fontId, FontCacheManager& mana
   if (idleTtfJob.count == 0) {
     // Reuse the existing bounded page loader once per lookahead page, release
     // its allocation before cold rasterization, and never retain its section.
-    auto page = section->loadPage(idleTtfVisiblePage + idleTtfOffset);
+    auto page = section->loadPage(targetPage);
     if (!page) {
       LOG_DBG("ERS", "Idle TTF lookahead stopped: page load failed");
       idleTtfReady.store(false, std::memory_order_relaxed);
@@ -3389,8 +3392,8 @@ void EpubReaderActivity::idlePrewarmTtf(const int fontId, FontCacheManager& mana
     idleTtfReady.store(false, std::memory_order_relaxed);
     idleTtfJob.reset();
   } else if (result == FontCacheManager::IdleResult::Complete) {
-    LOG_DBG("ERS", "Idle TTF lookahead ready: spine=%d page=%d", idleTtfSpine, idleTtfVisiblePage + idleTtfOffset);
-    ++idleTtfOffset;
+    LOG_DBG("ERS", "Idle TTF lookahead ready: spine=%d page=%d", idleTtfLookahead.spine(), targetPage);
+    idleTtfLookahead.advance();
     idleTtfJob.reset();
   }
 }
@@ -3813,7 +3816,7 @@ void EpubReaderActivity::loop() {
     if (atEndOfBook && !recentsEntryRemoved) {
       recentsEntryRemoved = RECENT_BOOKS.removeByPath(epub->getPath());
     } else if (!atEndOfBook && recentsEntryRemoved) {
-      RECENT_BOOKS.addOrUpdateBook(epub->getPath(), epub->getTitle(), epub->getAuthor(), epub->getThumbBmpPath());
+      updateRecentBookEntry();
       recentsEntryRemoved = false;
     }
   }
@@ -6659,12 +6662,7 @@ void EpubReaderActivity::setBookCompleted(bool isCompleted) {
   }
 
   stats.isCompleted = isCompleted;
-  if (isCompleted && statsTrackingActive && !stats.finishedDateManual) {
-    ReadingStatsDateTime now;
-    if (getCurrentLocalReadingStatsDateTime(now)) {
-      stats.finishedDate = now.date;
-    }
-  }
+  stats.ensureFinishedDate();
   if (isCompleted) {
     completionPromptShown = true;
     if (SETTINGS.removeReadBooksFromRecents) {
@@ -6683,7 +6681,7 @@ void EpubReaderActivity::setBookCompleted(bool isCompleted) {
     }
   } else {
     if (SETTINGS.removeReadBooksFromRecents) {
-      RECENT_BOOKS.addOrUpdateBook(epub->getPath(), epub->getTitle(), epub->getAuthor(), epub->getThumbBmpPath());
+      updateRecentBookEntry();
     }
     recentsEntryRemoved = false;
     pendingArchiveMove = false;
@@ -6792,6 +6790,14 @@ bool EpubReaderActivity::restoreRenderModeToastRegion() {
   if (!renderModeToastRegionSaved || !renderModeToastRegionBuffer) {
     return false;
   }
+#if defined(FREEINK_DEVICE_X4PRO) && FREEINK_DEVICE_X4PRO && !defined(SIMULATOR)
+  if (presentedPageUsesGrayscale && renderer.isDisplayInverted()) {
+    renderModeToastRegionSaved = false;
+    renderModeToastRegionBuffer.reset();
+    renderModeToastRegionBufferSize = 0;
+    return false;  // Repaint the page with grayscale, not just the BW baseline.
+  }
+#endif
   const bool restored = renderer.copyBufferToRegion(renderModeToastRegion.x, renderModeToastRegion.y,
                                                     renderModeToastRegion.w, renderModeToastRegion.h,
                                                     renderModeToastRegionBuffer.get(), renderModeToastRegionBufferSize);
@@ -6894,6 +6900,9 @@ bool EpubReaderActivity::handleEndOfBookPageTurn(const bool isForwardTurn) {
     currentSpineIndex = epub->getSpineItemsCount() - 1;
     nextPageNumber = 0;
     pendingPageJump = std::numeric_limits<uint16_t>::max();
+#if CROSSINK_SCALABLE_FONTS
+    idleTtfLookahead.noteTurn(false, currentSpineIndex, -1);
+#endif
     requestUpdate();
   }
   return true;
@@ -7112,6 +7121,9 @@ void EpubReaderActivity::pageTurn(RenderLock& lock, bool isForwardTurn, const ch
       section.reset();
     }
   }
+#if CROSSINK_SCALABLE_FONTS
+  idleTtfLookahead.noteTurn(isForwardTurn, currentSpineIndex, section ? section->currentPage : -1);
+#endif
   lastPageTurnTime = millis();
   requestUpdate();
 }
@@ -7143,7 +7155,6 @@ void EpubReaderActivity::render(RenderLock&& lock) {
         SETTINGS.readerRenderSpec(0, 0, static_cast<EpubRenderMode>(SETTINGS.epubRenderMode)).publisherFonts !=
             PublisherFonts::Off);
 #endif
-  showOpeningFeedback();
   // The render task now owns the mutex requested by the input action. Background
   // indexing may resume only after this render releases it.
   backgroundBuildYieldForInput.store(false, std::memory_order_relaxed);
@@ -7154,10 +7165,15 @@ void EpubReaderActivity::render(RenderLock&& lock) {
   // Its new identity invalidates disk caches; reconcile the live section too.
   // A registered built-in safe-mode fallback remains usable.
   if (section && activeSectionFontId && !renderer.getFontMap().count(activeSectionFontId)) {
-    LOG_INF("ERS", "Reader font set changed; rebuilding section at the current position");
-    prepareCurrentSectionForRelayout();
-    section.reset();
-    activeSectionFontId = 0;
+    // The word picker no longer owns memory once its parent renders again.
+    // Retry here under the render lock: a queued redraw can beat the return callback.
+    sdFontSystem.retryReaderBitmapLayout(renderer, activeSectionFontId);
+    if (!renderer.getFontMap().count(activeSectionFontId)) {
+      LOG_INF("ERS", "Reader font set changed; rebuilding section at the current position");
+      prepareCurrentSectionForRelayout();
+      section.reset();
+      activeSectionFontId = 0;
+    }
   }
   if (renderQuickActionsPopup()) {
     return;
@@ -7324,6 +7340,7 @@ void EpubReaderActivity::render(RenderLock&& lock) {
     const bool buildingFootnotePreview = !pendingFootnotePreviewAnchor.empty();
     const bool forceCacheRepair = sectionCacheRepair.shouldBypassCache(currentSpineIndex);
     bool loadedSection = false;
+    bool layoutMismatch = false;
     bool safeModeBuildSucceeded = false;
     partialRebuildStartFailed = false;
     partialRebuildAbortedForLowMemory = false;
@@ -7347,7 +7364,7 @@ void EpubReaderActivity::render(RenderLock&& lock) {
       }
       const ReaderRenderSpec spec =
           readerRenderSpecForProfile(fontId, viewportWidth, viewportHeight, buildProfileForRenderMode(renderMode));
-      if (!section->loadSectionFile(spec)) {
+      if (!section->loadSectionFile(spec, &layoutMismatch)) {
         section.reset();
         return false;
       }
@@ -7357,7 +7374,6 @@ void EpubReaderActivity::render(RenderLock&& lock) {
     };
 
     loadedSection = loadSectionWithFont(readerFontId, selectedRenderMode);
-    showOpeningFeedback();
     if (loadedSection && !buildingFootnotePreview && !pendingReferenceUnitOffset && !pendingPageJump) {
       const auto spec = readerRenderSpecForProfile(readerFontId, viewportWidth, viewportHeight,
                                                    buildProfileForRenderMode(selectedRenderMode));
@@ -7500,10 +7516,10 @@ void EpubReaderActivity::render(RenderLock&& lock) {
             return page.has_value() &&
                    (static_cast<int>(*page) < static_cast<int>(section->pageCount) || section->isBuildComplete());
           };
-          const bool deferPartialBuild =
-              section->isPartial() && (anchorJump ? anchorPageReady()
-                                                  : target + (hasIndexingPsram ? 0 : PARTIAL_REBUILD_START_MARGIN) <
-                                                        static_cast<int>(section->pageCount));
+          const bool targetAvailable =
+              target < static_cast<int>(section->pageCount) && isRelayoutCatchUpComplete(*section);
+          // Show a saved page before replaying its chapter to prepare later pages.
+          const bool deferPartialBuild = section->isPartial() && (anchorJump ? anchorPageReady() : targetAvailable);
           if (deferPartialBuild) {
             LOG_DBG("ERS", "Partial covers target %d of %d; deferring extension build", target, section->pageCount);
             buildSucceeded = true;
@@ -7512,7 +7528,6 @@ void EpubReaderActivity::render(RenderLock&& lock) {
             if (anchorJump) {
               showPopup = !anchorPageReady() && spineBytes > BUILD_POPUP_BYTE_THRESHOLD;
             } else {
-              const bool targetAvailable = target < static_cast<int>(section->pageCount);
               showPopup = !targetAvailable && ((spineBytes > BUILD_POPUP_BYTE_THRESHOLD && willInflate) ||
                                                target > BUILD_POPUP_PAGE_THRESHOLD);
             }
@@ -7569,6 +7584,10 @@ void EpubReaderActivity::render(RenderLock&& lock) {
                 LOG_ERR("ERS", "Incremental section build paused for low heap after reaching requested page");
                 attemptLayoutAbortedForLowMemory = false;
                 buildFailed = false;
+              }
+              if (!buildCancelledForBack && !buildFailed && requestedPageAvailable && layoutMismatch &&
+                  profile.renderMode == selectedRenderMode && !profile.safeMode) {
+                section->keepReplacementLayoutOnSuspend();
               }
               buildSucceeded =
                   buildCancelledForBack || (!buildFailed && (section->pageCount > 0 || section->isBuildComplete()));
@@ -8001,7 +8020,6 @@ void EpubReaderActivity::render(RenderLock&& lock) {
     refreshChapterGroupEstimate(viewportWidth, viewportHeight);
   }
 
-  showOpeningFeedback();
   renderer.clearScreen(ReaderUtils::readerBackgroundColor());
 
   if (section->pageCount == 0) {
@@ -8070,7 +8088,6 @@ void EpubReaderActivity::render(RenderLock&& lock) {
     if (sectionCacheRepair.isStaging(currentSpineIndex) && !section->isBuilding()) {
       sectionCacheRepair.markCommitted(currentSpineIndex);
     }
-    if (showOpeningFeedback()) renderer.clearScreen(ReaderUtils::readerBackgroundColor());
 
     // Preview pages are transient note windows, not full chapter pages with reusable footnote metadata.
     if (activeFootnotePreview) {
@@ -8099,12 +8116,12 @@ void EpubReaderActivity::render(RenderLock&& lock) {
     lastPresentedSpine = currentSpineIndex;
     lastPresentedPage = section->currentPage;
 #if CROSSINK_SCALABLE_FONTS
-    idleTtfSection = section.get();
-    idleTtfSpine = currentSpineIndex;
-    idleTtfVisiblePage = section->currentPage;
-    idleTtfFont = renderFontId;
-    idleTtfOffset = 1;
-    idleTtfReady.store(true, std::memory_order_relaxed);
+    if (!activeFootnotePreview) {
+      idleTtfSection = section.get();
+      idleTtfLookahead.presented(currentSpineIndex, section->currentPage, section->pageCount);
+      idleTtfFont = renderFontId;
+      idleTtfReady.store(true, std::memory_order_relaxed);
+    }
 #endif
     const uint8_t heapShapeRedrawStages = pendingHeapShapeReaderRedrawStages.exchange(0, std::memory_order_relaxed);
     if (heapShapeRedrawStages & HEAP_SHAPE_REDRAW_CLIP) {
@@ -8808,15 +8825,25 @@ bool EpubReaderActivity::renderContents(std::unique_ptr<Page> page, const int fo
   if (deferImageLoading) {
     needsImageGrayscale = false;
   }
+  if (updatePanel) openingFeedback.finish();
+
+#if defined(FREEINK_DEVICE_X4PRO) && FREEINK_DEVICE_X4PRO && !defined(SIMULATOR)
+  GfxRenderer::DarkImageFrameScope darkImageFrame(renderer);
+  const bool darkImageGrayscale =
+      updatePanel && pageHasImages && !deferImageLoading && SETTINGS.imageGrayscale && renderer.isDisplayInverted() &&
+      ReaderUtils::allocateDeferredGrayscalePlanes(renderer, deferredGrayscalePlanes) && darkImageFrame.begin();
+  if (darkImageGrayscale) {
+    // Resolve the image waveform hints now that grayscale capabilities are visible.
+    renderer.setReaderRefresh(refreshContent);
+    needsImageGrayscale = true;
+    // Normal Night Mode on these panels already draws text without a gray pass.
+    needsTextGrayscale = false;
+  }
+#else
+  constexpr bool darkImageGrayscale = false;
+#endif
   const bool pageHasImagesNeedingDecode =
       !deferImageLoading && pageHasImages && page->hasImagesNeedingDecode(needsImageGrayscale);
-
-  if (updatePanel) {
-    // First-page glyph and image checks can be slower than opening the book.
-    // Clear a newly drawn popup before composing the page; no second buffer is needed.
-    if (showOpeningFeedback()) renderer.clearScreen(ReaderUtils::readerBackgroundColor());
-    openingFeedback.finish();
-  }
 
   const auto finalizeBufferComposition = [&]() {
     drawClippingHighlights(*page, fontId, orientedMarginTop, orientedMarginLeft);
@@ -8878,7 +8905,13 @@ bool EpubReaderActivity::renderContents(std::unique_ptr<Page> page, const int fo
                                        /*renderCachedImages=*/true, SETTINGS.imageGrayscale);
     finalizeBufferComposition();
     renderStatusBar();
+#if defined(FREEINK_DEVICE_X4PRO) && FREEINK_DEVICE_X4PRO && !defined(SIMULATOR)
+    darkImageFrame.setPhysical(true);
+#endif
     renderer.displayBuffer(HalDisplay::FAST_REFRESH);
+#if defined(FREEINK_DEVICE_X4PRO) && FREEINK_DEVICE_X4PRO && !defined(SIMULATOR)
+    darkImageFrame.setPhysical(false);
+#endif
     renderer.clearScreen(ReaderUtils::readerBackgroundColor());
   }
   if (pageHasImages && !deferImageLoading) {
@@ -8955,6 +8988,9 @@ bool EpubReaderActivity::renderContents(std::unique_ptr<Page> page, const int fo
   }
   presentedPageUsesGrayscale = false;
   const auto displayMonochromePage = [&]() {
+#if defined(FREEINK_DEVICE_X4PRO) && FREEINK_DEVICE_X4PRO && !defined(SIMULATOR)
+    darkImageFrame.end();
+#endif
     renderer.setRenderMode(GfxRenderer::BW);
     // An optimizer Gray hit may never have extracted the original. Let ZIP
     // inflation borrow the framebuffer before drawing the monochrome fallback.
@@ -8974,9 +9010,10 @@ bool EpubReaderActivity::renderContents(std::unique_ptr<Page> page, const int fo
     return true;
   };
 #ifndef SIMULATOR
-  const bool absoluteImageGrayscale =
-      needsImageGrayscale && !gpio.deviceIsX3() && renderer.supportsAbsoluteGrayscale() &&
-      (BoardConfig::isPicco() || BoardConfig::ACTIVE.displayController == BoardConfig::DisplayController::UC8279);
+  const bool absoluteImageGrayscale = needsImageGrayscale && !gpio.deviceIsX3() &&
+                                      renderer.supportsAbsoluteGrayscale() &&
+                                      (darkImageGrayscale || BoardConfig::isPicco() ||
+                                       BoardConfig::ACTIVE.displayController == BoardConfig::DisplayController::UC8279);
 #else
   constexpr bool absoluteImageGrayscale = false;
 #endif
@@ -8987,19 +9024,37 @@ bool EpubReaderActivity::renderContents(std::unique_ptr<Page> page, const int fo
     if (pendingFontDamagedToast) drawRenderModeToastBuffer(tr(STR_FONT_DAMAGED));
     // Preserve manual/strong cleanup turns. On ordinary image turns the
     // controller may fold the base into its complete-plane waveform.
-    const bool directImagePass = baseMode == HalDisplay::FAST_REFRESH && renderer.supportsDirectGrayscale();
+    bool allowDirectImagePass = !darkImageGrayscale;
+#ifndef SIMULATOR
+    // Preserve the existing full-image waveform on the UC8279. For UC8179,
+    // the separate base and gray overlay match the light-mode image tones.
+    allowDirectImagePass |= BoardConfig::ACTIVE.displayController == BoardConfig::DisplayController::UC8279;
+#endif
+    const bool directImagePass =
+        allowDirectImagePass && baseMode == HalDisplay::FAST_REFRESH && renderer.supportsDirectGrayscale();
+#if defined(FREEINK_DEVICE_X4PRO) && FREEINK_DEVICE_X4PRO && !defined(SIMULATOR)
+    darkImageFrame.setPhysical(true);
+#endif
     if ((directImagePass && renderer.displayDirectGrayscaleBase(baseMode)) ||
         renderer.displayAbsoluteGrayscaleBase(baseMode)) {
       auto renderImageOverlays = [&]() {
+        // Absolute image planes are in panel polarity. Paint overlays using
+        // their normal logical colors, then return the active plane to panel
+        // polarity; the live BW frame remains untouched by invertRect here.
+        const auto invertPlane = [&]() {
+          if (darkImageGrayscale) renderer.invertRect(0, 0, renderer.getScreenWidth(), renderer.getScreenHeight());
+        };
+        invertPlane();
         finalizeBufferComposition();
         renderStatusBar();
         drawPageFeedback(true);
+        invertPlane();
       };
       if (EpubGrayscale::runAbsoluteImageGrayscalePass(
               renderer, *page, fontId, orientedMarginLeft, orientedMarginTop, deferredGrayscalePlanes.lsb.get(),
               deferredGrayscalePlanes.msb.get(), deferredGrayscalePlanes.bytes,
               [](void* context) { (*static_cast<const decltype(renderImageOverlays)*>(context))(); },
-              &renderImageOverlays, needsTextGrayscale, foregroundBlack)) {
+              &renderImageOverlays, needsTextGrayscale, !darkImageGrayscale && foregroundBlack)) {
         cleanImageBasePending = false;
         pagesUntilFullRefresh = 1;
         presentedPageUsesGrayscale = true;
@@ -9007,8 +9062,9 @@ bool EpubReaderActivity::renderContents(std::unique_ptr<Page> page, const int fo
       }
       return displayMonochromePage();
     }
-    LOG_ERR("ERS", "Absolute image grayscale unavailable; using overlay");
+    LOG_ERR("ERS", "Absolute image grayscale unavailable; using fallback");
   }
+  if (darkImageGrayscale) return displayMonochromePage();
   const bool needsAnyGrayscale = needsTextGrayscale || needsImageGrayscale;
   if (needsAnyGrayscale && !pageHasImages &&
       ReaderUtils::displayDeferredGrayscale(
@@ -9417,8 +9473,8 @@ void EpubReaderActivity::refreshChapterCountStatusBars() {
   };
   const Rect strips[] = {strip(ReaderStatusBarPosition::Top), strip(ReaderStatusBarPosition::Bottom)};
   if (strips[0].height == 0 && strips[1].height == 0) return;
-  // Some image and legacy AA waveforms cannot retain gray outside a strip.
-  // The next ordinary paint will show the final count on those panels.
+  // Recheck the displayed page before touching the framebuffer. Some
+  // grayscale waveforms alter pixels outside the requested rectangle.
   if (presentedPageUsesGrayscale && !renderer.canUpdateGrayscaleWindow()) return;
 
   std::optional<FontCacheManager::PrewarmScope> prewarm;
@@ -9857,9 +9913,8 @@ class SleepBookLayout {
     bookFontSystem.close();
 #endif
   }
-  bool load(Epub& epub, GfxRenderer& renderer, const SectionBuildOptions& options = {}) {
-    epub.setupCacheDir();
-
+  bool load(Epub& epub, GfxRenderer& renderer, const SectionBuildOptions& options = {}, bool cachedOnly = false,
+            bool charging = false) {
     const auto readerSettings = EpubReaderActivity::readBookReaderSettings(epub);
     if (readerSettings.hasCustomReaderSettings) {
       applyReaderSettings(readerSettings.readerSettings);
@@ -9872,14 +9927,30 @@ class SleepBookLayout {
                                   : static_cast<uint8_t>(EpubRenderMode::CrossInkDefault);
 
     // Load CSS when embeddedStyle is enabled, as createSectionFile may need it to rebuild the cache.
-    {
+    if (cachedOnly) {
+      // Access checks still run. A missing/partial CSS cache gets the normal repair path.
+      if (!epub.load(false, true, Epub::XLocationLoadMode::Skip)) return false;
+      if (SETTINGS.embeddedStyle) {
+        const auto status = epub.getCssParser()->inspectCache();
+        if (status == CssParser::CacheStatus::RuleLimited) {
+          CssCacheSource::Identity identity{};
+          if (!CssCacheSource::read(epub.getPath(), CssParser::CSS_CACHE_VERSION, CssParser::maxSourceBytes(),
+                                    identity) ||
+              !CssCacheSource::matches(epub.getCachePath(), identity))
+            return false;
+        } else if (status != CssParser::CacheStatus::Complete) {
+          return false;
+        }
+      }
+    } else {
+      epub.setupCacheDir();
       GfxRenderer::FrameBufferLoan loan(renderer);
       if (!epub.load(true, SETTINGS.embeddedStyle == 0, Epub::XLocationLoadMode::Skip)) {
         LOG_DBG("SLP", "EPUB: failed to load %s", epub.getPath().c_str());
         return false;
       }
       if (options.isCancellationRequested()) return false;
-      epub.ensureOptimizerImageIndex();
+      if (!charging) epub.ensureOptimizerImageIndex();
     }
     if (options.isCancellationRequested()) return false;
     ensureReaderSdFontLoaded(renderer, &epub);
@@ -9898,7 +9969,8 @@ class SleepBookLayout {
 }  // namespace
 
 bool EpubReaderActivity::prepareBookWhileCharging(const std::string& path, GfxRenderer& renderer,
-                                                  const SectionBuildOptions& options) {
+                                                  const SectionBuildOptions& options, bool (*beginWork)(void*),
+                                                  void* workContext) {
   if (options.isCancellationRequested() || !MemoryBudget::hasHeapForOptionalEpubRebuild("CHG", "open book", 0))
     return false;
   auto epub = makeUniqueNoThrow<Epub>(path, "/.crosspoint");
@@ -9906,23 +9978,62 @@ bool EpubReaderActivity::prepareBookWhileCharging(const std::string& path, GfxRe
     LOG_ERR("CHG", "Cannot allocate book");
     return false;
   }
+  uint64_t fingerprint;
+  if (!ZipFile(path).directoryFingerprint(fingerprint, options.shouldCancel, options.cancelContext)) return false;
+  const auto cachePath = epub->getCachePath();
+  const auto stamp = cachePath + "/charging-source-v1";
+  auto file = Storage.open(stamp.c_str());
+  uint64_t previous = 0;
+  bool identified = false;
+  if (file) {
+    const bool sized = file.size() == sizeof(previous);
+    const bool read = !sized || file.read(&previous, sizeof(previous)) == sizeof(previous);
+    if (!file.close() || !read) return false;
+    identified = sized;
+  } else if (Storage.exists(stamp.c_str())) {
+    return false;
+  }
+  const bool sameSource = identified && previous == fingerprint;
+  const auto renderSpec = [&] {
+    ReaderUtils::applyOrientation(renderer, SETTINGS.orientation);
+    const auto viewport = computeReaderViewportLayout(renderer, false);
+    return readerRenderSpecForProfile(SETTINGS.getReaderFontId(), viewport.viewportWidth, viewport.viewportHeight,
+                                      buildProfileForRenderMode(normalizeRenderMode(SETTINGS.epubRenderMode)));
+  };
+  const auto originalOrientation = renderer.getOrientation();
+  if (sameSource && Storage.exists(prepared_epub_layout::path(epub->getCachePath()).c_str())) {
+    SleepBookLayout cached;
+    epub->setCancellation(&options);
+    if (cached.load(*epub, renderer, options, true, true) &&
+        prepared_epub_layout::matches(*epub, renderSpec(), epub->getSpineItemsCount(), options)) {
+      renderer.setOrientation(originalOrientation);
+      LOG_DBG("CHG", "Reused prepared layout for %s", path.c_str());
+      return true;
+    }
+    // Release metadata and font readers before the sleep screen can reopen the same book.
+  }
+  epub.reset();
+  renderer.setOrientation(originalOrientation);
+  if (options.isCancellationRequested() || (beginWork && !beginWork(workContext))) return false;
+  if (!sameSource) {
+    // Also recovers an interrupted preservation transaction when the cache directory is absent.
+    if (!clearBookCachePreservingUserState(path, identified)) return false;
+    if (!Storage.ensureDirectoryExists(cachePath.c_str()) || !Storage.openFileForWrite("CHG", stamp, file))
+      return false;
+    const bool written = file.write(&fingerprint, sizeof(fingerprint)) == sizeof(fingerprint) && file.sync();
+    if (!file.close() || !written) return false;
+  }
+  epub = makeUniqueNoThrow<Epub>(path, "/.crosspoint");
+  if (!epub) return false;
   epub->setCancellation(&options);
   SleepBookLayout bookLayout;
-  if (!bookLayout.load(*epub, renderer, options)) return false;
-  // Once layout starts, a cancelled image read looks like a broken image to
-  // the parser. Let each parse step finish so any pages we publish are intact.
-  // startBuild still cancels its XHTML stream using SectionBuildOptions.
+  if (!bookLayout.load(*epub, renderer, options, false, true)) return false;
+  // Finish an admitted image parse step before publishing any of its pages.
   epub->setCancellation(nullptr);
-  ReaderUtils::applyOrientation(renderer, SETTINGS.orientation);
-  const auto viewport = computeReaderViewportLayout(renderer, false);
+  const auto spec = renderSpec();
   const auto mode = normalizeRenderMode(SETTINGS.epubRenderMode);
-  const auto spec = readerRenderSpecForProfile(SETTINGS.getReaderFontId(), viewport.viewportWidth,
-                                               viewport.viewportHeight, buildProfileForRenderMode(mode));
   const int spineCount = epub->getSpineItemsCount();
-  if (prepared_epub_layout::matches(*epub, renderer, spec, spineCount, options)) {
-    LOG_DBG("CHG", "Reused prepared layout for %s", path.c_str());
-    return true;
-  }
+  bool checkedImages = false;
   uint32_t faces = 0;
   bool canSaveReceipt = true;
   for (int spine = 0; spine < spineCount; ++spine) {
@@ -9940,6 +10051,10 @@ bool EpubReaderActivity::prepareBookWhileCharging(const std::string& path, GfxRe
     // loadSectionFile closes its handle before returning, including for partials.
     if (!MemoryBudget::hasHeapForOptionalEpubRebuild("CHG", "prepare chapter", spine)) return false;
     GfxRenderer::FrameBufferLoan loan(renderer);
+    if (!checkedImages) {
+      epub->ensureOptimizerImageIndex();
+      checkedImages = true;
+    }
     if (!chapter->startBuild(spec, options)) return false;
     while (!chapter->isBuildComplete()) {
       if (options.onBuildCheckpoint) options.onBuildCheckpoint();

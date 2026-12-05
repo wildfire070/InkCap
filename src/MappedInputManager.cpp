@@ -300,6 +300,8 @@ uint8_t MappedInputManager::mappedFrontButtonFor(const Button button) const {
 
 bool MappedInputManager::shouldUsePowerAsConfirmFallback() const { return !readerMode || powerAsConfirmInReaderMode; }
 
+bool MappedInputManager::isSideButtonSwapActive() const { return mappedSideButtonFor(Button::Up) == HalGPIO::BTN_DOWN; }
+
 bool MappedInputManager::isFrontNavButtonSwapActive() const {
   const uint8_t context = navigationContext.load(std::memory_order_relaxed);
   if (context & MENU_MODE) {
@@ -431,7 +433,8 @@ bool MappedInputManager::wasScreenLongPress(int& x, int& y) const {
   if (!touchInputEnabled()) return false;
 #ifdef SIMULATOR
   if (suppressSimulatedTouchContact) return false;
-  if (simulatorTouch.pressed && !simulatorTouch.longPressFired && millis() - simulatorTouch.startedAt >= 500UL) {
+  if (simulatorTouch.pressed && !simulatorTouch.movedBeyondTapSlop && !simulatorTouch.longPressFired &&
+      millis() - simulatorTouch.startedAt >= 500UL) {
     simulatorTouch.longPressFired = true;
     x = simulatorTouch.startX;
     y = simulatorTouch.startY;
@@ -1259,7 +1262,6 @@ void MappedInputManager::simulatorClearInputFrame() {
   const bool suppressedContactReleased = suppressSimulatedTouchContact && simulatorTouch.releasedThisFrame;
   simulatorTouch.pressedThisFrame = false;
   simulatorTouch.releasedThisFrame = false;
-  simulatorTouch.longPressFired = false;
   if (suppressedContactReleased) {
     suppressSimulatedTouchContact = false;
     suppressTouchTap = false;
@@ -1272,6 +1274,8 @@ void MappedInputManager::simulatorInjectTouchDown(const int x, const int y) {
   simulatorTouch.pressed = true;
   simulatorTouch.pressedThisFrame = true;
   simulatorTouch.releasedThisFrame = false;
+  simulatorTouch.longPressFired = false;
+  simulatorTouch.movedBeyondTapSlop = false;
   simulatorTouch.startX = x;
   simulatorTouch.startY = y;
   simulatorTouch.currentX = x;
@@ -1283,6 +1287,10 @@ void MappedInputManager::simulatorInjectTouchMove(const int x, const int y) {
   if (!simulatorTouch.pressed) return;
   simulatorTouch.currentX = x;
   simulatorTouch.currentY = y;
+  // Match the SDK's stationary long-press slop.
+  constexpr int kTapSlopPx = 28;
+  simulatorTouch.movedBeyondTapSlop |=
+      std::abs(x - simulatorTouch.startX) > kTapSlopPx || std::abs(y - simulatorTouch.startY) > kTapSlopPx;
 }
 
 void MappedInputManager::simulatorInjectTouchRelease(const int x, const int y) {

@@ -14,6 +14,7 @@
 
 #include "CrossPointSettings.h"
 #include "CrossPointState.h"
+#include "RecentBooksStore.h"
 #include "SleepActivity.h"
 #include "activities/reader/EpubReaderActivity.h"
 #include "components/UITheme.h"
@@ -49,11 +50,12 @@ bool restoreFrameSnapshot(GfxRenderer& renderer) {
 }
 }  // namespace
 
-ChargingBookPreparation::ChargingBookPreparation()
+ChargingBookPreparation::ChargingBookPreparation(bool (*powerProbe)())
+    : powerPresent(powerProbe),
 #if FREEINK_DEVICE_PICCO
-    : shortWake(true),
+      shortWake(true),
 #else
-    : shortWake(SETTINGS.shortPowerPressWakes()),
+      shortWake(SETTINGS.shortPowerPressWakes()),
 #endif
       wakeArmed(!gpio.isPressed(HalGPIO::BTN_POWER)) {
 }
@@ -69,17 +71,19 @@ bool ChargingBookPreparation::hasExternalPower() {
 
 void ChargingBookPreparation::render(GfxRenderer& renderer, SleepActivity* sleep) {
   if (done.load()) return;
+  LOG_INF("CHG", "Starting charging folder scan");
+#ifndef SIMULATOR
+  Storage.beginOptionalWrites();
+#endif
   scan(renderer, sleep);
+#ifndef SIMULATOR
+  [[maybe_unused]] const auto written = Storage.endOptionalWrites();
+  LOG_INF("CHG", "Charging folder scan ended: %llu SD bytes written", written);
+#endif
   done.store(true);
 }
 
 void ChargingBookPreparation::scan(GfxRenderer& renderer, SleepActivity* sleep) {
-  auto books = makeUniqueNoThrow<FolderBookIterator>(APP_STATE.chargePreparationFolder,
-                                                     FolderBookIterator::TraversalLimit::Skip);
-  if (!books) {
-    LOG_ERR("CHG", "Cannot allocate folder walker");
-    return;
-  }
   HeapByteBuffer frame;
   const auto orientation = renderer.getOrientation();
   SectionBuildOptions options{};
@@ -87,38 +91,40 @@ void ChargingBookPreparation::scan(GfxRenderer& renderer, SleepActivity* sleep) 
   options.cancelContext = this;
   options.onBuildCheckpoint = [] { delay(1); };
   bool snapshotSaved = false;
-  std::string bookPath;
-  unsigned entriesSinceYield = 0;
-  while (!cancel.load()) {
-    if (++entriesSinceYield == 16) {
-      delay(1);
-      entriesSinceYield = 0;
-      if (cancel.load()) break;
-    }
-    const auto result = books->next(bookPath);
-    if (result == FolderBookIterator::Result::Done) break;
-    if (result == FolderBookIterator::Result::Error) {
-      LOG_ERR("CHG", "Could not finish scanning the selected folder");
-      break;
-    }
-    if (result != FolderBookIterator::Result::Book || !FsHelpers::hasEpubExtension(bookPath)) continue;
-    if (sleep && !snapshotSaved) {
-      // Chapter layout borrows the actual framebuffer. Preserve the outgoing
-      // screen for Quick Resume and Page Overlay without using the C3 heap.
-#ifndef SIMULATOR
-      if (MemoryBudget::canAllocatePsram(renderer.getBufferSize())) {
-        frame = makePsramByteBufferNoThrow(renderer.getBufferSize());
-      }
+  bool stopScan = false;
+  auto beginWork = [&]() {
+#ifdef SIMULATOR
+    const auto total = Storage.totalBytes();
+    const auto used = Storage.usedBytes();
+    const bool spaceAvailable = used < total && total - used > 1024 * 1024;
+#else
+    const bool spaceAvailable = Storage.canStartOptionalWrite();
 #endif
-      if (frame) {
-        memcpy(frame.get(), renderer.getFrameBuffer(), renderer.getBufferSize());
-      } else if (!saveFrameSnapshot(renderer)) {
-        return;
+    if (!spaceAvailable) {
+      stopScan = true;
+      return false;
+    }
+    if (cancel.load()) return false;
+    if (sleep && !indicatorShown) {
+      if (sleep->needsPreparationSnapshot()) {
+        // Chapter layout borrows the actual framebuffer. Preserve the outgoing
+        // screen for Quick Resume and Page Overlay without using the C3 heap.
+#ifndef SIMULATOR
+        if (MemoryBudget::canAllocatePsram(renderer.getBufferSize())) {
+          frame = makePsramByteBufferNoThrow(renderer.getBufferSize());
+        }
+#endif
+        if (frame) {
+          memcpy(frame.get(), renderer.getFrameBuffer(), renderer.getBufferSize());
+        } else if (!saveFrameSnapshot(renderer)) {
+          stopScan = true;
+          return false;
+        }
+        snapshotSaved = true;
       }
-      snapshotSaved = true;
-      if (cancel.load()) break;
+      if (cancel.load()) return false;
       sleep->paintSleepScreen();
-      if (cancel.load()) break;
+      if (cancel.load()) return false;
       const auto safe = UITheme::getInstance().getScreenSafeArea(renderer);
       const char* label = tr(STR_INDEXING);
       const int width = std::min(safe.width, renderer.getTextWidth(SMALL_FONT_ID, label) + 16);
@@ -129,9 +135,68 @@ void ChargingBookPreparation::scan(GfxRenderer& renderer, SleepActivity* sleep) 
       renderer.drawRect(x, y, width, height);
       renderer.drawText(SMALL_FONT_ID, x + 8, y + 4, label);
       renderer.displayBuffer(HalDisplay::FAST_REFRESH);
+      indicatorShown = true;
     }
-    EpubReaderActivity::prepareBookWhileCharging(bookPath, renderer, options);
+    return true;
+  };
+  const auto prepare = [&](const std::string& bookPath) {
+    const auto start = [](void* context) { return (*static_cast<decltype(beginWork)*>(context))(); };
+    const bool ok = EpubReaderActivity::prepareBookWhileCharging(bookPath, renderer, options, start, &beginWork);
+    if (!ok && !cancel.load()) LOG_DBG("CHG", "Skipped incomplete preparation: %s", bookPath.c_str());
+#ifndef SIMULATOR
+    stopScan = stopScan || Storage.optionalWritesFailed();
+#endif
     delay(1);
+    return !stopScan && !cancel.load();
+  };
+
+  // The reader saves this path on open, and cable-only boot restores it even
+  // without constructing a reader. Home's highlighted book is not a reading position.
+  const auto isAvailableEpub = [](const std::string& path) {
+    return FsHelpers::hasEpubExtension(path) && Storage.exists(path.c_str());
+  };
+  const std::string* priority = nullptr;
+  if (!cancel.load()) {
+    if (isAvailableEpub(APP_STATE.openEpubPath)) {
+      priority = &APP_STATE.openEpubPath;
+    } else {
+      for (const auto& recent : RECENT_BOOKS.getBooks()) {
+        if (cancel.load()) break;
+        if (isAvailableEpub(recent.path)) {
+          priority = &recent.path;
+          break;
+        }
+      }
+    }
+  }
+
+  // Do not allocate traversal state until the priority book has been prepared.
+  if (!cancel.load() && (!priority || prepare(*priority))) {
+    auto books = makeUniqueNoThrow<FolderBookIterator>(APP_STATE.chargePreparationFolder,
+                                                       FolderBookIterator::TraversalLimit::Skip);
+    if (!books) {
+      LOG_ERR("CHG", "Cannot allocate folder walker");
+    } else {
+      std::string bookPath;
+      unsigned entriesSinceYield = 0;
+      while (!cancel.load()) {
+        if (++entriesSinceYield == 16) {
+          delay(1);
+          entriesSinceYield = 0;
+          if (cancel.load()) break;
+        }
+        const auto result = books->next(bookPath);
+        if (result == FolderBookIterator::Result::Done) break;
+        if (result == FolderBookIterator::Result::Error) {
+          LOG_ERR("CHG", "Could not finish scanning the selected folder");
+          break;
+        }
+        if (result != FolderBookIterator::Result::Book || !FsHelpers::hasEpubExtension(bookPath) ||
+            (priority && bookPath == *priority))
+          continue;
+        if (!prepare(bookPath)) break;
+      }
+    }
   }
   renderer.setOrientation(orientation);
   if (!snapshotSaved) return;
@@ -172,7 +237,7 @@ bool ChargingBookPreparation::finishWake() {
 
 void ChargingBookPreparation::wait() {
   do {
-    if (pollWake() || !hasExternalPower()) cancel.store(true);
+    if (pollWake() || !pluggedIn()) cancel.store(true);
     delay(10);
   } while (!done.load());
 }

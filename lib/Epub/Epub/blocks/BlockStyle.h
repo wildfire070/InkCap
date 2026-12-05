@@ -111,6 +111,10 @@ struct BlockStyle {
   // horizontal lines flanking this block's (already CSS-centered) content.
   bool hrSectDivider = false;
 
+  // Layout-only marker for a figure, quotation, verse or deliberately aligned
+  // container; its descendant blocks should not adopt the prose preference.
+  bool keepPublisherAlignment = false;
+
   // Combined insets (margin + padding)
   [[nodiscard]] int16_t leftInset() const { return marginLeft + paddingLeft; }
   [[nodiscard]] int16_t rightInset() const { return marginRight + paddingRight; }
