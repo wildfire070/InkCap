@@ -542,6 +542,23 @@ void KOReaderSyncActivity::finishComparison(const KOReaderSyncClient::Error resu
     requestUpdate(true);
     return;
   }
+  bool completed = false;
+  if (!folderSync && localPositionUnavailable && result == KOReaderSyncClient::NOT_FOUND &&
+      (ReadingSyncUpload::hasSyncableExtras(epubPath, &completed) || ReadingSyncUpload::canSyncClippings())) {
+    if (!uploadExtras()) return;
+    if (extrasResult.syncedAny() || (extrasResult.stats == StatsUploadClient::Result::Skipped &&
+                                     extrasResult.clippings == StatsUploadClient::Result::Skipped)) {
+      RenderLock lock(*this);
+      syncSucceeded = true;
+      state = SYNC_COMPLETE;
+      statusMessage = completed && extrasResult.stats == StatsUploadClient::Result::Ok
+                          ? tr(STR_SYNC_COMPLETION_UPLOADED)
+                          : tr(STR_DONE);
+      if (smartSyncEnabled()) markAutoReturn();
+      requestUpdate(true);
+      return;
+    }
+  }
   if (!localProgress.valid || (result == KOReaderSyncClient::OK && !remotePosition.valid) ||
       (result != KOReaderSyncClient::OK && result != KOReaderSyncClient::NOT_FOUND)) {
     {
@@ -958,9 +975,14 @@ void KOReaderSyncActivity::onExit() {
   }
   Activity::onExit();
 
+  const bool returnToHome = !folderSync && APP_STATE.pendingOverlayResume.returnsToHomeAfterBookSync();
+  if (returnToHome) {
+    APP_STATE.pendingOverlayResume.clear();
+    if (!APP_STATE.saveToFile()) LOG_ERR("KOSync", "Could not clear Home sync return");
+  }
   if (wifiActivated && !folderSync) {
     wifiOff();
-    if (APP_STATE.pendingOverlayResume.returnsToBookList()) {
+    if (returnToHome || APP_STATE.pendingOverlayResume.returnsToBookList()) {
       silentRestart();
     } else {
       silentRestartToReader(true);
@@ -1075,9 +1097,11 @@ void KOReaderSyncActivity::render(RenderLock&&) {
     top = screen.width > screen.height
               ? TouchHeaderBackButton::contentTop(renderer, mappedInput, screen.y) + metrics.verticalSpacing
               : screen.y + screen.height / 3;
-    top += UITheme::drawCenteredWrappedText(renderer, textArea, UI_10_FONT_ID, top,
-                                            state == UPLOAD_COMPLETE ? tr(STR_UPLOAD_SUCCESS) : tr(STR_ALREADY_SYNCED),
-                                            2, true, EpdFontFamily::BOLD, 4) +
+    const char* heading = state == UPLOAD_COMPLETE ? tr(STR_UPLOAD_SUCCESS)
+                          : progressSucceeded      ? tr(STR_ALREADY_SYNCED)
+                                                   : statusMessage.c_str();
+    top += UITheme::drawCenteredWrappedText(renderer, textArea, UI_10_FONT_ID, top, heading, 2, true,
+                                            EpdFontFamily::BOLD, 4) +
            24;
     // Same per-data lines as the failure and bulk result screens.
     drawExtrasResults(textArea, top);

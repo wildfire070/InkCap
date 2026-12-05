@@ -462,6 +462,15 @@ bool HalGPIO::isUsbConnected() const {
 #endif
 }
 
+#if FREEINK_DEVICE_PICCO && !defined(SIMULATOR)
+bool HalGPIO::readUsbInputPower(bool& present) const {
+  static const BatteryMonitor battery;
+  bool known = false;
+  present = battery.isExternalPowerPresent(&known);
+  return known;
+}
+#endif
+
 bool HalGPIO::isUsbConnectedCached() const { return usbStateSampled ? lastUsbConnected : isUsbConnected(); }
 
 bool HalGPIO::coldBootImpliesPowerButton() const {

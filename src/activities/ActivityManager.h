@@ -14,6 +14,7 @@
 #include "CrossPointSettings.h"
 #include "GfxRenderer.h"
 #include "MappedInputManager.h"
+#include "activities/reader/BookLoadingFeedback.h"
 #include "util/QuickLockTrigger.h"
 #include "util/ScreenshotInfo.h"
 
@@ -172,17 +173,18 @@ class ActivityManager {
   // Scalable-font rasterization also uses the S3 render task stack.
   static constexpr uint32_t ReaderRenderStackBytes = FREEINK_MCU_S3 ? 24576 : 16384;
   void begin(uint32_t renderTaskStackBytes = ReaderRenderStackBytes);
-  void loop();
+  void loop(bool isolatedInput = false);
+  bool paintUsableBootScreen();
 
   // Will replace currentActivity and drop all activities on stack
   void replaceActivity(std::unique_ptr<Activity>&& newActivity);
 
   // goTo... functions are convenient wrapper for replaceActivity()
   void goToFileTransfer(std::string returnBookPath = {});
-  void goToCalibreWireless(const std::string& returnBookPath = {});
+  static void goToCalibreWireless(const std::string& returnBookPath = {});
   void goToAo3Receive(const std::string& returnBookPath = {});
-  void goToJoinNetworkFileTransfer(const std::string& returnBookPath = {});
-  void goToHotspotFileTransfer(const std::string& returnBookPath = {});
+  static void goToJoinNetworkFileTransfer(const std::string& returnBookPath = {});
+  static void goToHotspotFileTransfer(const std::string& returnBookPath = {});
   void goToUsbDrive();
   bool resumeFileTransferFromNetworkBoot(uint32_t payload);
   void goToNearbyStatsSync();
@@ -198,11 +200,11 @@ class ActivityManager {
   bool goToPlugins(bool networkBootReady = false);
   bool goToOpdsServer(uint32_t serverIndex, bool networkBootReady = false);
   void goToReader(std::string path, bool suppressBackRelease = false, bool allowFastInitialRefresh = false,
-                  bool cleanImageBaseOnEntry = false, bool keepWakeFrame = false);
+                  bool cleanImageBaseOnEntry = false, ReaderOpeningNotice notice = ReaderOpeningNotice::Delayed);
   void goToReaderAndRunMenuAction(std::string path, uint8_t action);
   // Returns true only when sleep rendered a known complete B/W frame.
   bool goToSleep(SleepRequest request = {}, ChargingBookPreparation* preparation = nullptr,
-                 SleepSyncBook* syncBook = nullptr);
+                 SleepSyncBook* syncBook = nullptr, void (*beforePreparation)(const SleepSyncBook&) = nullptr);
   void goToBoot();
   void goToFullScreenMessage(StrId title, StrId message);
   void goToCrashReport();

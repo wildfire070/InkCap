@@ -101,8 +101,13 @@ namespace {
 //
 // This sync (upstream v125: keep EPUB words joined across publisher page markers)
 // retires 124/0xED below.
-constexpr uint8_t kFullVersion = 125;
-constexpr uint8_t kPartialVersion = 0xEE;
+// This sync (upstream v126-127: chapter image proportions kept inside CSS bounds, and spaces
+// preserved after kerned SD-font words) retires 125/0xEE below.
+constexpr uint8_t kFullVersion = 127;
+constexpr uint8_t kPreKernedSdFontSpacingFullVersion = 126;  // former-current, superseded by v127 (preserve
+constexpr uint8_t kPreKernedSdFontSpacingPartialVersion = 0xEF;  // spaces after kerned SD-font words)
+constexpr uint8_t kPreImageProportionsFullVersion = 125;  // former-current, superseded by v126 (keep chapter
+constexpr uint8_t kPreImageProportionsPartialVersion = 0xEE;  // image proportions inside CSS bounds)
 constexpr uint8_t kPreWordJoinFullVersion = 124;  // former-current, superseded by v125 (keep
 constexpr uint8_t kPreWordJoinPartialVersion = 0xED;  // EPUB words joined across page markers)
 constexpr uint8_t kHeadingRedactionFullVersion = 119;  // upstream v118+v119 bundled (centered heading spans +
@@ -164,6 +169,7 @@ constexpr uint8_t kPreImageAlignmentPartialVersion = 0xCF;
 constexpr uint8_t kPreFieldsetFullVersion = 93;
 constexpr uint8_t kPreFieldsetPartialVersion = 0xCE;
 constexpr uint8_t kS3BitmapFullVersion = 90;
+constexpr uint8_t kPartialVersion = 0x82;
 constexpr uint8_t kS3BitmapPartialVersion = 0xCB;
 constexpr uint8_t kC3BitmapFullVersion = 89;
 constexpr uint8_t kC3BitmapPartialVersion = 0xCA;
@@ -924,6 +930,36 @@ TEST_F(SectionPersistenceTest, SuspendingIncompatibleBuildKeepsCompleteCacheUnti
   runSuspendedIncompatibleBuildPreservesCompleteCache();
 }
 
+TEST(SectionPersistence, SuspendedForegroundReplacementIsReusableAfterLayoutMismatch) {
+  SectionHarness harness;
+  createPriorCache(harness);
+  const std::string htmlPath = "/cache/content/0/0.html";
+  storeText(htmlPath, "<html><body>valid source for suspended replacement</body></html>");
+  configureParserForOnePage(htmlPath);
+  testParserEmitPage = true;
+  testParserStatus = ChapterHtmlSlimParser::ParseStatus::More;
+
+  ReaderRenderSpec changed = harness.spec;
+  changed.fontId++;
+  {
+    Section replacement(harness.epub, 0, harness.renderer);
+    bool layoutMismatch = false;
+    ASSERT_FALSE(replacement.loadSectionFile(changed, &layoutMismatch));
+    ASSERT_TRUE(layoutMismatch);
+    ASSERT_TRUE(replacement.startBuild(changed));
+    ASSERT_TRUE(replacement.buildSomeMore(1, true));
+    ASSERT_TRUE(replacement.isBuilding());
+    ASSERT_NE(replacement.loadPage(0), nullptr);
+    replacement.keepReplacementLayoutOnSuspend();
+  }  // Leaving the reader suspends the build through the destructor.
+
+  Section reopened(harness.epub, 0, harness.renderer);
+  ASSERT_TRUE(reopened.loadSectionFile(changed));
+  ASSERT_TRUE(reopened.isPartial());
+  EXPECT_EQ(reopened.pageCount, 1);
+  EXPECT_NE(reopened.loadPage(0), nullptr);
+}
+
 TEST(SectionCacheRepairStateTest, RemainsStagingUntilCommitOrFailureAndClearsOnSpineChange) {
   SectionCacheRepairState state;
   state.begin(2);
@@ -1022,7 +1058,9 @@ TEST_F(SectionPersistenceTest, FailedAppendCursorRestoreAbandonsTempAndKeepsLast
 
 TEST_F(SectionPersistenceTest, RejectsCachesFromPreviousLayoutRevisions) {
   for (const uint8_t staleVersion :
-       {uint8_t{123}, uint8_t{0xEC},  // never a real on-disk value; bundled with v124 in one jump
+       {kPreKernedSdFontSpacingFullVersion, kPreKernedSdFontSpacingPartialVersion,
+        kPreImageProportionsFullVersion, kPreImageProportionsPartialVersion,
+        uint8_t{123}, uint8_t{0xEC},  // never a real on-disk value; bundled with v124 in one jump
         kPreWordJoinFullVersion, kPreWordJoinPartialVersion,
         kPreWideTableGridFullVersion, kPreWideTableGridPartialVersion, kPreBoundedTableLayoutFullVersion,
         kPreBoundedTableLayoutPartialVersion, kPreCompactColumnSizingFullVersion,
@@ -1229,6 +1267,43 @@ TEST_F(SectionPersistenceTest, OldFocusReadingLayoutIdentityInvalidatesCompleteA
       Storage.put(harness.section.filePath, bytes);
       Section reopened(harness.epub, 0, harness.renderer);
       EXPECT_FALSE(reopened.loadSectionFile(harness.spec));
+    }
+  }
+}
+
+TEST_F(SectionPersistenceTest, ProseAlignmentPolicyRejectsOldCompleteAndSuspendedOverrides) {
+  for (const bool partial : {false, true}) {
+    for (const auto align : {CssTextAlign::Justify, CssTextAlign::None}) {
+      for (const bool embeddedStyle : {false, true}) {
+        SCOPED_TRACE(::testing::Message() << partial << " " << static_cast<int>(align) << " " << embeddedStyle);
+        Storage.reset();
+        SectionHarness harness(EpubRenderMode::Light);
+        harness.spec.renderMode = EpubRenderMode::Light;
+        harness.spec.paragraphAlignment = static_cast<uint8_t>(align);
+        harness.spec.embeddedStyle = embeddedStyle;
+        harness.begin();
+        harness.appendPages(1);
+        if (partial)
+          harness.section.suspendBuild();
+        else
+          ASSERT_TRUE(harness.section.finalizeBuild());
+        {
+          Section current(harness.epub, 0, harness.renderer, sectionCacheSuffixForRenderMode(EpubRenderMode::Light));
+          ASSERT_TRUE(current.loadSectionFile(harness.spec));
+          EXPECT_EQ(current.isPartial(), partial);
+        }
+
+        auto bytes = Storage.bytes(harness.section.filePath);
+        constexpr size_t wordLayoutIdentityOffset = sizeof(uint32_t) + 2 * sizeof(uint8_t) + sizeof(int) +
+                                                    sizeof(float) + 3 * sizeof(bool) + 2 * sizeof(uint16_t);
+        ASSERT_GE(bytes.size(), wordLayoutIdentityOffset + sizeof(testHyphenationIdentity));
+        // Light mode lacks the bitmap/drop-cap identity. The earlier firmware
+        // used just the pattern hash for a layout without Focus Reading.
+        memcpy(bytes.data() + wordLayoutIdentityOffset, &testHyphenationIdentity, sizeof(testHyphenationIdentity));
+        Storage.put(harness.section.filePath, bytes);
+        Section reopened(harness.epub, 0, harness.renderer, sectionCacheSuffixForRenderMode(EpubRenderMode::Light));
+        EXPECT_EQ(reopened.loadSectionFile(harness.spec), !embeddedStyle || align == CssTextAlign::None);
+      }
     }
   }
 }

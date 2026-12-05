@@ -157,6 +157,10 @@ uint8_t enumDisplayIndexForWeb(const SettingInfo& setting, uint8_t rawValue) {
 
 bool isWebSettingAvailable(const SettingInfo& setting) {
   if (isTiltPageTurnSetting(setting) && !QuickActions::supportsTiltPageTurn()) return false;
+  // The on-device time picker presents clock times, not raw half-hour indices.
+  if (setting.nameId == StrId::STR_DARK_MODE_SCHEDULE || setting.nameId == StrId::STR_DARK_MODE_ON_AT ||
+      setting.nameId == StrId::STR_DARK_MODE_OFF_AT)
+    return false;
 
   if (setting.category == StrId::STR_STATUS_BARS || setting.nameId == StrId::STR_HIDE_CLOCK ||
       settingKeyIs(setting, "displayStatusBarTextSize")) {
@@ -533,10 +537,13 @@ void CrossPointWebServer::begin() {
   server->on("/style.css", HTTP_GET, [this] { handleStyleCss(); });
   server->on("/logo.png", HTTP_GET, [this] { handleLogo(); });
 
-  server->on("/plugin-host.js", HTTP_GET, [this] {
+  const auto servePluginHost = [this] {
     server->sendHeader("Content-Encoding", "gzip");
     server->send_P(200, "application/javascript", PluginHostJs, PluginHostJsCompressedSize);
-  });
+  };
+  server->on("/js/plugin-host.js", HTTP_GET, servePluginHost);
+  server->on("/plugin-host.js", HTTP_GET, servePluginHost);  // legacy CrossInk web clients
+  server->on("/plugins", HTTP_GET, [this] { handlePluginsPage(); });
   server->on("/api/plugins", HTTP_GET, [this] { handlePluginList(); });
   server->on("/plugin", HTTP_GET, [this] { handlePluginFile(); });
   server->on("/plugins-run", HTTP_GET, [this] { handlePluginRunnerPage(); });
@@ -939,6 +946,11 @@ void CrossPointWebServer::handleStatus() const {
   doc["version"] = AppVersion::version();
   doc["firmwareFamily"] = firmwareidentity::FAMILY;
   doc["pluginApi"] = firmwareidentity::PLUGIN_API_VERSION;
+#if CROSSINK_SCALABLE_FONTS
+  doc["embeddedFonts"] = true;
+#else
+  doc["embeddedFonts"] = false;
+#endif
   doc["pluginCapabilities"] = firmwareidentity::PLUGIN_CAPABILITIES;
   doc["ip"] = ipAddr;
   doc["mode"] = apMode ? "AP" : "STA";

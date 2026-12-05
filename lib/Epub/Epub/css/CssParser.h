@@ -83,7 +83,9 @@ class CssParser {
   // confirmed via its diff) -- stays below this branch's 24, so no further bump needed.
   // 25: upstream's style.backgroundImage (presence-only background-image support, feeding the
   // border-suppression hr fallback) landed at upstream's still-current 23 -- bumped past both.
-  static constexpr uint8_t CSS_CACHE_VERSION = 25;
+  // 27: upstream's own further bump to 26 ("size EPUB covers and chapter artwork correctly")
+  // landed independently of this branch's 25 above; bumped past both again.
+  static constexpr uint8_t CSS_CACHE_VERSION = 27;
 
   // Source text is streamed, never loaded as one allocation. PSRAM readers
   // can admit larger publisher stylesheets; rule-count and internal-heap
@@ -107,6 +109,12 @@ class CssParser {
    * @return true if parsing completed (even if no rules found)
    */
   bool loadFromStream(HalFile& source, std::string_view baseDir = {});
+  // The EPUB compiler publishes its output via saveToCache(). Let it spill
+  // simple rules if an internal-only build hits the ordinary parse reserve.
+  void allowDiskCompilation() { allowDiskCompilation_ = true; }
+  // May release the owning map before the next stylesheet is extracted.
+  // The caller must recheck its own memory reserve afterward.
+  bool spillParsedRulesForHeap();
   static uint32_t hashFontFamily(std::string_view name);
   static bool loadFontFaces(const std::string& cachePath, std::vector<CssFontFace>& out);
 
@@ -161,6 +169,8 @@ class CssParser {
     // post-index cleanup behavior callers relied on.
     decltype(rulesBySelector_){}.swap(rulesBySelector_);
     parsedRuleArena_.release();
+    ruleSpool_.reset();
+    allowDiskCompilation_ = false;
     parsedRuleBuckets_ = nullptr;
     parsedRuleHead_ = nullptr;
     psramParsedRuleCount_ = 0;
@@ -212,7 +222,8 @@ class CssParser {
    * Clears any existing rules before loading.
    * @return true if cache was loaded successfully
    */
-  bool loadFromCache();
+  enum class CacheLoadMode { Automatic, PrioritizeLayoutHeap };
+  bool loadFromCache(CacheLoadMode mode = CacheLoadMode::Automatic);
 
   // Estimate the two most useful non-body bitmap sizes from cached stylesheet
   // declarations without hydrating rules. Heading selectors take priority.
@@ -289,7 +300,9 @@ class CssParser {
   ParsedRule** parsedRuleBuckets_ = nullptr;
   ParsedRule* parsedRuleHead_ = nullptr;
   size_t psramParsedRuleCount_ = 0;
-  size_t parsedRuleCount() const { return rulesBySelector_.size() + psramParsedRuleCount_; }
+  size_t parsedRuleCount() const {
+    return rulesBySelector_.size() + psramParsedRuleCount_ + (ruleSpool_ ? ruleSpool_->count : 0);
+  }
   ParsedRule* findPsramParsedRule(std::string_view selector) const;
   bool addPsramParsedRule(std::string_view selector, const CssStyle& style);
   std::vector<DescendantRule> descendantRules_;
@@ -304,6 +317,18 @@ class CssParser {
   };
   static_assert(sizeof(SelectorEntry) == CSS_INDEX_BYTES_PER_RULE,
                 "SelectorEntry size changed; update CSS_INDEX_BYTES_PER_RULE");
+  struct RuleSpool {
+    HalFile file;
+    std::unique_ptr<SelectorEntry[]> entries;
+    std::string path;
+    size_t count = 0;
+    bool damaged = false;
+    ~RuleSpool();
+  };
+  std::unique_ptr<RuleSpool> ruleSpool_;
+  bool allowDiskCompilation_ = false;
+  bool storeSpooledRule(std::string_view selector, const CssStyle& style);
+  static bool appendSpooledRule(RuleSpool& spool, std::string_view selector, const CssStyle& style);
   struct CachedRule {
     uint32_t hash;
     uint32_t secondaryHash;
@@ -356,8 +381,8 @@ class CssParser {
   static CssFontVariantCaps interpretFontVariantCaps(std::string_view val);
   static CssTextDecoration interpretDecoration(std::string_view val);
   static CssLength interpretLength(std::string_view val);
-  /** Returns true only when a numeric length was parsed (e.g. 2em, 50%). False for auto/inherit/initial. */
-  static bool tryInterpretLength(std::string_view val, CssLength& out);
+  // Image dimensions also accept viewport units and an explicit auto value.
+  static bool tryInterpretLength(std::string_view val, CssLength& out, bool imageDimension = false);
   static uint32_t selectorHash(std::string_view selector);
   static uint32_t selectorSecondaryHash(std::string_view selector);
   bool lookupRule(std::string_view selector, CssStyle& outStyle) const;

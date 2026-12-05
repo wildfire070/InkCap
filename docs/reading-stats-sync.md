@@ -70,10 +70,12 @@ remain on the reader.
 On compatible servers, **Bookmarks** under **What to Sync** lets sleep sync
 exchange bookmarks. It is off by default. **Clippings** and **Reading Stats**
 keep their separate opt-ins; when enabled, sleep sync can exchange the book's
-clippings, send its saved reading stats, and upload a small batch of pending
-reading sessions. Sleep sync attempts the uploads before downloading bookmarks
-and clippings, within its sleep time budget. Use **Sync Reading Stats** to
-send all-time totals and daily history or catch up on a large backlog.
+clippings, send its saved reading stats and device-wide reading totals, and
+upload a small batch of pending reading sessions. The totals upload includes
+unsent reading time for today and yesterday, so reading across midnight counts
+on both days. Sleep sync attempts the uploads before downloading bookmarks and
+clippings, within its sleep time budget. Use **Sync Reading Stats** to catch up
+on older daily history or a large backlog.
 
 ## Sync Books
 
@@ -208,3 +210,13 @@ stats. Opening Nearby Stats Sync creates the folder again.
 To reset this reader's own totals, use **Settings > System > Reading Stats >
 All-time Stats > Reset All-time Stats**. Deleting books from the SD card does not
 delete their history from the sync server.
+
+### Books marked finished without reading progress
+
+Use **Mark as Finished** on the reader, then **Sync Book** or **File Transfer >
+Sync Reading Stats** with Reading Stats sync enabled. CrossPoint Sync can list
+the book as finished without a saved reading position. CrossInk uses the saved
+finish date or falls back to today in the reader's configured time zone. A date
+you set in the book's reading stats is preserved. Turn on **Send Document
+Metadata** in your sync server settings to include the book's title, author,
+and filename. This sends no full SD folder path or reading position.

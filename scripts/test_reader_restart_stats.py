@@ -95,14 +95,13 @@ struct Reader {
   void resumeReadingStatsTimer(const char*){++resumes;}
   void requestUpdate(){++updates;}
 };
-struct BuildHandle{void releaseBuildFile(){}};
 struct EpubReaderActivity:Reader {
- bool paceDirty=false;
- BuildHandle sectionObj,nextChapterBuildObj;
- BuildHandle* section=&sectionObj;BuildHandle* nextChapterBuild=&nextChapterBuildObj;
- bool checkpointReadingStatsBeforeRestart();
+ struct Builder { void releaseBuildFile(){assert(lockHeld);} };
+ Builder builder;
+ Builder *section=&builder,*nextChapterBuild=&builder;
  std::optional<StrId> checkpointBeforeRestart();
- bool saveProgressBeforeRestart(){return !checkpointBeforeRestart();}
+ bool paceDirty=false;
+ bool checkpointReadingStatsBeforeRestart();bool saveProgressBeforeRestart();
  bool retryLayout(int targetPage,int savedPage,int pageCount,const char* stage);
  void network0();void network1();void network2();
 };
@@ -224,7 +223,10 @@ def main():
     for reader, source in sources.items():
         methods += method(source, f"bool {reader}::checkpointReadingStatsBeforeRestart(")
         if reader == "EpubReaderActivity":
-            methods += method(source, "std::optional<StrId> EpubReaderActivity::checkpointBeforeRestart(")
+            methods += method(source, f"std::optional<StrId> {reader}::checkpointBeforeRestart(")
+            header = (ROOT / f"src/activities/reader/{reader}.h").read_text()
+            methods += method(header, "bool saveProgressBeforeRestart()").replace(
+                "bool saveProgressBeforeRestart()", f"bool {reader}::saveProgressBeforeRestart()")
         else:
             methods += method(source, f"bool {reader}::saveProgressBeforeRestart(")
     epub = sources["EpubReaderActivity"]

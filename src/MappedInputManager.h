@@ -86,9 +86,12 @@ class MappedInputManager {
   void setTouchscreenRecoveryOverride(bool enabled) { touchscreenRecoveryOverride = enabled; }
   bool isTouchscreenRecoveryOverrideEnabled() const { return touchscreenRecoveryOverride; }
 #else
+  // Keep the no-touch declarations as instance methods to match the touch-enabled API.
+  // cppcheck-suppress-begin functionStatic
   constexpr void setReaderTouchscreenOverride(bool) {}
   constexpr void setTouchscreenRecoveryOverride(bool) {}
   constexpr bool isTouchscreenRecoveryOverrideEnabled() const { return false; }
+  // cppcheck-suppress-end functionStatic
 #endif
 
   void update() const;
@@ -199,6 +202,8 @@ class MappedInputManager {
   // Reader-menu shortcut: a long press of the capacitive home key.
   bool wasReaderMenuHold() const;
 #else
+  // Keep the no-touch declarations as instance methods to match the touch-enabled API.
+  // cppcheck-suppress-begin functionStatic
   constexpr bool hasTouch() const { return false; }
   constexpr bool hasTouchHardware() const { return false; }
   constexpr bool supportsMultiTouch() const { return false; }
@@ -245,6 +250,7 @@ class MappedInputManager {
   constexpr bool wasReaderHomeGesture() const { return false; }
   constexpr bool wasReaderLightPanelGesture() const { return false; }
   constexpr bool wasReaderMenuHold() const { return false; }
+  // cppcheck-suppress-end functionStatic
 #endif
   // Directions for tabbed menus, derived from the physical button layout.
   Button menuButton(Button direction) const;
@@ -259,6 +265,7 @@ class MappedInputManager {
   uint32_t buttonSampleTime() const;
   // True when the current navigation context swaps the logical front navigation buttons.
   bool isFrontNavButtonSwapActive() const;
+  bool isSideButtonSwapActive() const;
   Label withBackArrow(const char* text) const;
   Label withPreviousPageArrow(const char* text) const;
   Label withNextPageArrow(const char* text) const;
@@ -336,6 +343,7 @@ class MappedInputManager {
     bool pressedThisFrame = false;
     bool releasedThisFrame = false;
     bool longPressFired = false;
+    bool movedBeyondTapSlop = false;
     int startX = 0;
     int startY = 0;
     int currentX = 0;
@@ -372,8 +380,11 @@ class MappedInputManager {
   mutable unsigned long touchHeldOverrideMs = 0;
   mutable unsigned long touchHeldOverrideAt = 0;
 #else
+  // Keep the no-touch declarations as instance methods to match the touch-enabled API.
+  // cppcheck-suppress-begin functionStatic
   constexpr bool wasBackGesture() const { return false; }
   constexpr bool wasFrontButtonHintTapped(uint8_t) const { return false; }
   constexpr bool wasFrontButtonHintTouchedDown(uint8_t) const { return false; }
+  // cppcheck-suppress-end functionStatic
 #endif
 };

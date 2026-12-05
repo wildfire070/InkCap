@@ -199,7 +199,7 @@ Any other InxAO3-only change (CI config, build environments, feature flags) shou
 
 ## Cache Format
 
-- EPUB cache lives under `.crosspoint/epub_<hash>/`.
+- EPUB cache lives under `.crosspoint/epub_<hash>/`. It also holds reading progress and per-book settings.
 - If you change binary cache layouts, bump the format version first and document it in `docs/file-formats.md`.
 - Cache identity is tied to the book path hash; moving or renaming a book creates a different cache.
 - Clear the relevant `.crosspoint/epub_<hash>/` cache when testing EPUB parser, layout, image, or binary cache format changes that may otherwise reuse stale output.

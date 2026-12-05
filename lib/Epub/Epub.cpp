@@ -488,7 +488,7 @@ class IndexingMember {
   bool read(Print& out, size_t chunkSize, Epub::StreamEarlyStop earlyStop = Epub::StreamEarlyStop::Disabled) const {
     if (!zip) return epub.readItemContentsToStream(href, out, chunkSize, earlyStop);
     return zip->readOpenMemberToStream(path.c_str(), member, out, chunkSize,
-                                      earlyStop != Epub::StreamEarlyStop::Disabled);
+                                       earlyStop != Epub::StreamEarlyStop::Disabled);
   }
 
  private:
@@ -905,6 +905,7 @@ Epub::CssParseStatus Epub::parseCssFiles(const bool forceRebuild, const bool pre
   // completion retry starts with a known-usable partial cache; keep its source marker too until
   // the replacement cache has been written successfully.
   const bool markerRemoved = preserveExistingPartialOnFailure ? false : CssCacheSource::invalidate(cachePath);
+  cssParser->allowDiskCompilation();
   bool transientFailure = false;
   bool parsedAllCss = true;
   size_t parsedCssFileCount = 0;
@@ -960,8 +961,14 @@ Epub::CssParseStatus Epub::parseCssFiles(const bool forceRebuild, const bool pre
       }
     }
 
-    // Check heap before parsing - CSS parsing allocates heavily
-    const uint32_t freeHeap = ESP.getFreeHeap();
+    // A previous source can finish below the reserve just as the next source
+    // begins. Spill its already-parsed rules before ruling out another parse;
+    // extraction still needs the original reserve after the spill.
+    uint32_t freeHeap = ESP.getFreeHeap();
+    if (freeHeap < MIN_HEAP_FOR_CSS_PARSING) {
+      cssParser->spillParsedRulesForHeap();
+      freeHeap = ESP.getFreeHeap();
+    }
     if (freeHeap < MIN_HEAP_FOR_CSS_PARSING) {
       LOG_ERR("EBP", "Insufficient heap for CSS parsing (%u bytes free, need %zu), skipping: %s", freeHeap,
               MIN_HEAP_FOR_CSS_PARSING, cssPath.c_str());

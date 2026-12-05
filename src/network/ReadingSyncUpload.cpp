@@ -1,5 +1,6 @@
 #include "ReadingSyncUpload.h"
 
+#include <ArduinoJson.h>
 #include <Epub.h>
 #include <FsHelpers.h>
 #include <I18n.h>
@@ -14,12 +15,14 @@
 #include <cstdio>
 #include <cstring>
 
+#include "ClippingStore.h"
 #include "ClippingsUpload.h"
 #include "CrossPointSettings.h"
 #include "activities/reader/BookStatsTracking.h"
 #include "activities/reader/DailyReadingStats.h"
 #include "activities/reader/EpubReaderUtils.h"
 #include "activities/reader/ReadingSessionJournal.h"
+#include "activities/reader/ReadingStatsUtils.h"
 #include "activities/reader/StatsUploadPayload.h"
 #include "sync/BookSyncFile.h"
 #include "sync/PreparedProgress.h"
@@ -200,7 +203,7 @@ StatsUploadClient::Result uploadSessions(StatsUploadClient& client, char* payloa
           c.result = Result::InvalidResponse;
           return false;
         }
-        c.result = c.client.put("/api/v1/stats/sessions", c.payload, 0, false, record.id);
+        c.result = c.client.put("/api/v1/stats/sessions", c.payload, 0, 0, record.id);
         if (c.result != Result::Ok) return false;
         --c.remaining;
         c.sent = true;
@@ -261,7 +264,7 @@ StatsUploadClient::Result ReadingSyncUpload::globalStats(StatsUploadClient& clie
           ctx.result = Result::InvalidResponse;
           return false;
         }
-        ctx.result = ctx.client.put("/api/v1/stats/counters/global", ctx.payload, 0, true);
+        ctx.result = ctx.client.put("/api/v1/stats/counters/global", ctx.payload, 0, 1);
         return ctx.result == Result::Ok;
       },
       &context);
@@ -292,6 +295,14 @@ bool ReadingSyncUpload::loadBookStats(const std::string& path, BookReadingStats&
   return BookStatsTracking::isEnabled(cache) && BookReadingStats::loadForUpload(cache, stats);
 }
 
+bool ReadingSyncUpload::hasSyncableExtras(const std::string& path, bool* completed) {
+  BookReadingStats stats;
+  const bool hasStats = KOREADER_STORE.getSyncStats() && loadBookStats(path, stats);
+  if (completed) *completed = hasStats && stats.isCompleted;
+  return hasStats || (KOREADER_STORE.getSyncClippings() && FsHelpers::hasEpubExtension(path) &&
+                      ClippingStore::hasStoredStateForFilePath(path, "epub"));
+}
+
 bool ReadingSyncUpload::canSyncReadingStats() {
   return KOREADER_STORE.hasCredentials() && KOREADER_STORE.getServerSupport() == SyncServerSupport::SUPPORTED &&
          KOREADER_STORE.getSyncStats() && SETTINGS.shouldTrackReadingStats();
@@ -300,6 +311,59 @@ bool ReadingSyncUpload::canSyncReadingStats() {
 bool ReadingSyncUpload::canSyncClippings() {
   return KOREADER_STORE.hasCredentials() && KOREADER_STORE.getServerSupport() == SyncServerSupport::SUPPORTED &&
          KOREADER_STORE.getSyncClippings();
+}
+
+StatsUploadClient::Result ReadingSyncUpload::sleepReadingTime(StatsUploadClient::Cancel cancel, void* context) {
+  StatsUploadClient::lastHttpCode = 0;
+  using Result = StatsUploadClient::Result;
+  if (!KOREADER_STORE.hasCredentials() || !KOREADER_STORE.getSyncStats() || !SETTINGS.shouldTrackReadingStats())
+    return Result::Skipped;
+  if (cancel && cancel(context)) return Result::Cancelled;
+  GlobalReadingStats global;
+  if (!GlobalReadingStats::loadForUpload(global)) return Result::Skipped;
+
+  // A session can cross midnight. Only read these two dates, never scan the
+  // history on the way to sleep. A clock or SD failure needn't block totals.
+  StatsUploadPayload::DailyCounter pending[2]{};
+  size_t count = 0;
+  StatsCounterId dailyId;
+  ReadingStatsDateTime local;
+  if (getCurrentLocalDailyReadingDateTime(local) && DailyReadingStats::flush() &&
+      DailyReadingStats::counterId(dailyId)) {
+    const uint32_t today = readingStatsDayIndex(local.date);
+    for (uint32_t offset = 0; offset < 2 && offset <= today; ++offset) {
+      const uint32_t day = today - offset;
+      DailyReadingStats::Counter counter;
+      if (DailyReadingStats::read(day, counter) && counter.seconds > counter.uploaded)
+        pending[count++] = {day, counter.seconds};
+    }
+  }
+
+  auto payload = makeUniqueNoThrow<char[]>(StatsUploadPayload::CAPACITY);
+  char deviceId[32];
+  if (!payload || !StatsUploadClient::deviceId(deviceId, sizeof(deviceId))) return Result::LowMemory;
+  if (!StatsUploadPayload::globalWithDaily(payload.get(), StatsUploadPayload::CAPACITY, deviceId, global, pending,
+                                           count, dailyId))
+    return Result::InvalidResponse;
+  StatsUploadClient client(nullptr, cancel, context, StatsUploadClient::SLEEP_TIMEOUT_MS);
+  const auto result = client.put("/api/v1/stats/counters/global", payload.get(), 0, count);
+  client.close();
+  if (result != Result::Ok) return result;
+
+  // Only acknowledge the exact totals sent, and keep any newer local seconds.
+  bool saved = true;
+  for (size_t i = 0; i < count; ++i) {
+    DailyReadingStats::Counter counter;
+    if (!DailyReadingStats::read(pending[i].day, counter) || counter.seconds < pending[i].seconds) {
+      saved = false;
+      continue;
+    }
+    if (counter.uploaded < pending[i].seconds) {
+      counter.uploaded = pending[i].seconds;
+      if (!DailyReadingStats::write(pending[i].day, counter)) saved = false;
+    }
+  }
+  return saved ? Result::Ok : Result::InvalidResponse;
 }
 
 StatsUploadClient::Result ReadingSyncUpload::sessions(size_t maxRecords, bool (*cancel)(void*), void* context) {
@@ -316,27 +380,118 @@ StatsUploadClient::Result ReadingSyncUpload::sessions(size_t maxRecords, bool (*
   return uploadSessions(client, payload.get(), StatsUploadPayload::CAPACITY, deviceId, maxRecords, cancel, context);
 }
 
+bool ReadingSyncUpload::canSendFinishedMetadata() {
+  return KOREADER_STORE.getSendMetadata() && KOREADER_STORE.supportsRichProgress();
+}
+
+namespace {
+bool resolveFinishedDateFromServer(const uint64_t utc, BookReadingStats& stats) {
+  // Use the authenticated upload acknowledgment only when neither a saved date
+  // nor a device clock exists. Convert UTC to the reader's configured day.
+  constexpr uint64_t epoch2000 = 946684800;
+  constexpr uint64_t epoch2100 = 4102444800;
+  if (!stats.isCompleted || stats.finishedDate.isValid() || utc < epoch2000 || utc >= epoch2100 ||
+      SETTINGS.clockUtcOffsetQ > 104)
+    return false;
+  const int64_t seconds =
+      static_cast<int64_t>(utc - epoch2000) + (static_cast<int>(SETTINGS.clockUtcOffsetQ) - 48) * 15 * 60;
+  ReadingStatsDate date;
+  if (seconds < 0 || !readingStatsDateFromDayIndex(static_cast<uint32_t>(seconds / 86400), date)) return false;
+  stats.finishedDate = date;
+  stats.finishedDateManual = false;
+  return true;
+}
+
+void persistFinishedDate(const std::string& path, const BookReadingStats& stats) {
+  const auto cache = BookSyncFile::cachePathFor(path);
+  if (cache.empty() || !stats.save(cache)) LOG_ERR("ReadingSync", "Could not persist the default finish date");
+}
+}  // namespace
+
+void ReadingSyncUpload::resolveFinishedDate(const std::string& path, BookReadingStats& stats) {
+  if (stats.ensureFinishedDate()) persistFinishedDate(path, stats);
+}
+
+StatsUploadClient::Result ReadingSyncUpload::finishedMetadata(const std::string& path, const std::string& document) {
+  using Result = StatsUploadClient::Result;
+  StatsUploadClient::lastHttpCode = 0;
+  if (!canSendFinishedMetadata()) return Result::Skipped;
+  std::string title, author;
+  if (FsHelpers::hasEpubExtension(path)) {
+    auto epub = makeUniqueNoThrow<Epub>(path, "/.crosspoint");
+    if (!epub) return Result::LowMemory;
+    epub->loadMetadata(title, author);
+  } else if (FsHelpers::hasXtcExtension(path)) {
+    Xtc book(path, "/.crosspoint");
+    if (book.load()) {
+      title = book.getTitle();
+      author = book.getAuthor();
+    }
+  } else {
+    return Result::Skipped;
+  }
+  auto payload = makeUniqueNoThrow<char[]>(StatsUploadPayload::CAPACITY);
+  if (!payload) return Result::LowMemory;
+  {
+    // Reuse the server's metadata-only route; no position or reading counts
+    // are named in this request. Keep the full directory private.
+    JsonDocument message;
+    auto item = message["items"].to<JsonArray>().add<JsonObject>();
+    item["document"] = document;
+    item["filename"] = path.substr(path.find_last_of('/') + 1);
+    // Omit a missing title: the server can display the filename without
+    // overwriting an existing title with a fallback.
+    if (!title.empty()) item["title"] = title;
+    if (!author.empty()) item["authors"] = author;
+    const size_t size = measureJson(message);
+    if (message.overflowed() || size >= StatsUploadPayload::CAPACITY ||
+        serializeJson(message, payload.get(), StatsUploadPayload::CAPACITY) != size)
+      return Result::InvalidResponse;
+  }
+  StatsUploadClient client;
+  const auto result = client.put("/api/v1/documents", payload.get(), 1);
+  // Treat a missing metadata endpoint as a named-sync failure for an opted-in
+  // book, but do not disable the working reading stats API.
+  return result == Result::Unsupported ? Result::Server : result;
+}
+
 StatsUploadClient::Result ReadingSyncUpload::stats(const std::string& path, const std::string& document,
                                                    StatsUploadClient::Relay* relay, StatsUploadClient::Cancel cancel,
-                                                   void* context, const uint32_t timeoutMs) {
+                                                   void* context, const uint32_t timeoutMs,
+                                                   const bool includeFinishedMetadata, const uint64_t serverUtc) {
   StatsUploadClient::lastHttpCode = 0;
   using Result = StatsUploadClient::Result;
   BookReadingStats book;
   if (!loadBookStats(path, book)) return Result::Skipped;
+  resolveFinishedDate(path, book);
+  if (resolveFinishedDateFromServer(serverUtc, book)) persistFinishedDate(path, book);
   auto payload = makeUniqueNoThrow<char[]>(StatsUploadPayload::CAPACITY);
   char deviceId[32];
   if (!payload || !StatsUploadClient::deviceId(deviceId, sizeof(deviceId))) return Result::LowMemory;
   if (!StatsUploadPayload::book(payload.get(), StatsUploadPayload::CAPACITY, deviceId, document.c_str(), book))
     return Result::InvalidResponse;
   StatsUploadClient client(relay, cancel, context, timeoutMs);
-  return client.put("/api/v1/stats/counters/books", payload.get(), 1);
+  auto result = client.put("/api/v1/stats/counters/books", payload.get(), 1);
+  if (result == Result::Ok && timeoutMs == StatsUploadClient::FOREGROUND_TIMEOUT_MS &&
+      resolveFinishedDateFromServer(client.acknowledgedAt(), book)) {
+    persistFinishedDate(path, book);
+    if (!StatsUploadPayload::book(payload.get(), StatsUploadPayload::CAPACITY, deviceId, document.c_str(), book))
+      return Result::InvalidResponse;
+    // The same counter ID makes the date-only correction idempotent.
+    result = client.put("/api/v1/stats/counters/books", payload.get(), 1);
+  }
+  if (result != Result::Ok || !includeFinishedMetadata || !book.isCompleted || !canSendFinishedMetadata())
+    return result;
+  client.close();
+  payload.reset();
+  return finishedMetadata(path, document);
 }
 
 ReadingSyncUpload::ExtrasResult ReadingSyncUpload::extras(const std::string& path, const std::string& document,
                                                           bool (*cancel)(void*), void* context) {
   ExtrasResult result;
   if (KOREADER_STORE.getSyncStats()) {
-    result.stats = stats(path, document);
+    result.stats = stats(path, document, nullptr, cancel, context, StatsUploadClient::FOREGROUND_TIMEOUT_MS, true);
     result.statsHttpCode = StatsUploadClient::lastHttpCode;
   }
   // These independent snapshots must still be attempted after a stats failure.
