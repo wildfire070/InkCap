@@ -42,6 +42,7 @@ enum class EpubReaderMenuAction : uint8_t {
   SET_BOOK_DICTIONARY,
   STATUS_BAR_SETTINGS,
   RESET_BOOK_READER_SETTINGS,
+  SET_BOOK_READER_SETTINGS_AS_DEFAULT,
 };
 
 enum class ReaderDrawerTab : uint8_t { Font = 0, Layout = 1, More = 2, Location = 3, Settings = 4, Count };
@@ -173,6 +174,7 @@ enum class ReaderDrawerCatalogItem : uint8_t {
   NearbyPositionSync,
   SendNearbyBook,
   BookWordHoldAction,
+  SetBookReaderSettingsAsDefault,
 };
 
 struct ReaderDrawerAvailability {
@@ -189,10 +191,15 @@ struct ReaderDrawerAvailability {
   bool isAo3Book = false;
   bool globalStatsEnabled = true;
   bool bookStatsEnabled = true;
+  bool hasBookReaderOverrides = false;
 };
 
 struct ReaderDrawerTabCatalog {
-  std::array<ReaderDrawerCatalogItem, 13> items{};
+  // Settings tab's worst case: StatusBar, Controls, BookWordHoldAction (touch), BookDictionary,
+  // RenderMode, IndexingMethod, ToggleCompleted+ToggleArchived (non-AO3 book, 2 items),
+  // TrackBookStats, ResetReadingPace, DeleteCache, DeleteStats, ResetBookReaderSettings,
+  // SetBookReaderSettingsAsDefault = 14. Bump this if a future tab needs more.
+  std::array<ReaderDrawerCatalogItem, 14> items{};
   uint8_t count = 0;
 
   constexpr void add(const ReaderDrawerCatalogItem item) { items[count++] = item; }
@@ -207,6 +214,8 @@ using ReaderDrawerCatalog = std::array<ReaderDrawerTabCatalog, READER_DRAWER_TAB
 // stores the raw bits). Bits 0-30 are shared with InkCap's non-AO3 catalog; CycleStatus is this
 // branch's own AO3-only addition, so it gets the next free bit (31) rather than one of those.
 // BookWordHoldAction (32, upstream's "set what the long-press text action does") landed after.
+// SetBookReaderSettingsAsDefault (33, upstream's "promote this book's overrides to global
+// defaults") landed after that.
 constexpr int readerDrawerItemVisibilityBit(const ReaderDrawerCatalogItem item) {
   switch (item) {
     // More tab.
@@ -278,6 +287,8 @@ constexpr int readerDrawerItemVisibilityBit(const ReaderDrawerCatalogItem item) 
       return 31;
     case ReaderDrawerCatalogItem::BookWordHoldAction:
       return 32;
+    case ReaderDrawerCatalogItem::SetBookReaderSettingsAsDefault:
+      return 33;
     default:
       return -1;
   }
@@ -375,6 +386,8 @@ constexpr ReaderDrawerCatalog makeReaderDrawerCatalog(const ReaderDrawerAvailabi
   if (available.globalStatsEnabled && available.bookStatsEnabled)
     addIfVisible(settings, ReaderDrawerCatalogItem::DeleteStats);
   addIfVisible(settings, ReaderDrawerCatalogItem::ResetBookReaderSettings);
+  if (available.hasBookReaderOverrides)
+    addIfVisible(settings, ReaderDrawerCatalogItem::SetBookReaderSettingsAsDefault);
   return catalog;
 }
 

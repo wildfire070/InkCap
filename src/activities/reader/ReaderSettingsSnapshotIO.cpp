@@ -366,11 +366,12 @@ bool writeBookReaderSettingsFile(FsFile& file, const BookReaderSettingsData& dat
                   writeU8(file, normalizedReaderSettings.twoToneTextAA ? 1 : 0) &&
                   writeU8(file, std::min<uint8_t>(normalizedReaderSettings.ruledLines, 3)) &&
                   (!hasWordHoldOverride || writeU8(file, data.wordHoldAction));
-  file.close();
-  if (!ok) {
+  const bool synced = ok && file.sync();
+  const bool closed = file.close();
+  if (!synced || !closed) {
     LOG_ERR("ERS", "Short write saving reader settings");
   }
-  return ok;
+  return synced && closed;
 }
 
 }  // namespace ReaderSettingsIO
