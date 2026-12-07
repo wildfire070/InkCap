@@ -34,6 +34,7 @@
 #include <Logging.h>
 #include <Memory.h>
 #include <MemoryBudget.h>
+#include <OwnedFileSwap.h>
 #include <Utf8.h>
 
 #include <algorithm>
@@ -1339,15 +1340,26 @@ BookReaderSettingsData loadBookReaderSettingsFile(const std::string& cachePath,
   ReaderSettingsSnapshot defaults;
   captureReaderSettings(defaults);
 
-  FsFile file;
-  if (!Storage.openFileForRead("ERS", cachePath + READER_SETTINGS_FILE_NAME, file)) {
+  const std::string path = cachePath + READER_SETTINGS_FILE_NAME;
+  if (!OwnedFileSwap::recover(path)) {
     BookReaderSettingsData data;
     data.readerSettings = defaults;
     std::strncpy(data.dictionarySdFontFamilyName, SETTINGS.dictionarySdFontFamilyName,
                  sizeof(data.dictionarySdFontFamilyName) - 1);
     data.dictionarySdFontFamilyName[sizeof(data.dictionarySdFontFamilyName) - 1] = '\0';
     data.dictionaryFontPointSize = SETTINGS.dictionaryFontPointSize;
-    if (status && !Storage.exists((cachePath + READER_SETTINGS_FILE_NAME).c_str())) {
+    return data;
+  }
+
+  FsFile file;
+  if (!Storage.openFileForRead("ERS", path, file)) {
+    BookReaderSettingsData data;
+    data.readerSettings = defaults;
+    std::strncpy(data.dictionarySdFontFamilyName, SETTINGS.dictionarySdFontFamilyName,
+                 sizeof(data.dictionarySdFontFamilyName) - 1);
+    data.dictionarySdFontFamilyName[sizeof(data.dictionarySdFontFamilyName) - 1] = '\0';
+    data.dictionaryFontPointSize = SETTINGS.dictionaryFontPointSize;
+    if (status && !Storage.exists(path.c_str())) {
       *status = EpubReaderActivity::BookSettingsReadStatus::Missing;
     }
     return data;
@@ -1358,12 +1370,20 @@ BookReaderSettingsData loadBookReaderSettingsFile(const std::string& cachePath,
 }
 
 bool saveBookReaderSettingsFile(const std::string& cachePath, const BookReaderSettingsData& data) {
+  const std::string path = cachePath + READER_SETTINGS_FILE_NAME;
+  const std::string staged = path + ".tmp";
+  if (!OwnedFileSwap::recover(path)) return false;
   FsFile file;
-  if (!Storage.openFileForWrite("ERS", cachePath + READER_SETTINGS_FILE_NAME, file)) {
+  if (!Storage.openFileForWrite("ERS", staged, file)) {
     LOG_ERR("ERS", "Could not open reader settings file for write");
     return false;
   }
-  return ReaderSettingsIO::writeBookReaderSettingsFile(file, data);
+  if (!ReaderSettingsIO::writeBookReaderSettingsFile(file, data) || !OwnedFileSwap::publish(path, staged)) {
+    LOG_ERR("ERS", "Failed to save reader settings; previous settings retained for recovery");
+    Storage.remove(staged.c_str());
+    return false;
+  }
+  return true;
 }
 
 bool saveBookRenderModeForCache(const std::string& cachePath, const uint8_t renderMode) {
@@ -1503,6 +1523,7 @@ bool EpubReaderActivity::saveBookRenderMode(const std::string& filePath, const u
 bool EpubReaderActivity::resetBookReaderSettings(const std::string& filePath) {
   Epub epub(filePath, "/.crosspoint");
   const std::string settingsPath = epub.getCachePath() + READER_SETTINGS_FILE_NAME;
+  if (!OwnedFileSwap::recover(settingsPath)) return false;
   if (!Storage.exists(settingsPath.c_str())) {
     return true;
   }
@@ -2129,9 +2150,9 @@ void EpubReaderActivity::loadBookReaderSettings() {
   captureReaderSettings(initialBookReaderSettings.readerSettings);
 }
 
-void EpubReaderActivity::saveCurrentBookReaderSettings() {
+bool EpubReaderActivity::saveCurrentBookReaderSettings() {
   if (!epub) {
-    return;
+    return false;
   }
 
   ReaderSettingsSnapshot currentSettings;
@@ -2140,7 +2161,7 @@ void EpubReaderActivity::saveCurrentBookReaderSettings() {
   const bool renderModeEdited =
       currentSettings.epubRenderMode != initialBookReaderSettings.readerSettings.epubRenderMode;
   if (editedMask == 0 && !renderModeEdited) {
-    return;
+    return true;
   }
 
   if (section && section->isBuilding()) {
@@ -2153,9 +2174,10 @@ void EpubReaderActivity::saveCurrentBookReaderSettings() {
   BookReaderSettingsData data = loadBookReaderSettingsFile(epub->getCachePath());
   const bool keepSafeMode = initialBookReaderSettings.hasSafeModeOverride &&
                             (editedMask & SAFE_MODE_SETTING_OVERRIDES) == 0 && !renderModeEdited;
+  const bool leavingSafeMode = initialBookReaderSettings.hasSafeModeOverride && !keepSafeMode;
   const uint32_t priorMask = data.readerSettingsOverrideMask;
   const ReaderSettingsSnapshot priorSettings = data.readerSettings;
-  if (initialBookReaderSettings.hasSafeModeOverride && !keepSafeMode) {
+  if (leavingSafeMode) {
     // Leaving Safe Mode restores its other temporary values from this book's
     // saved choices, or from global settings when the book does not own them.
     for (size_t i = 0; i < READER_SETTING_FIELDS.size(); ++i) {
@@ -2165,9 +2187,6 @@ void EpubReaderActivity::saveCurrentBookReaderSettings() {
         currentSettings.*field = (priorMask & bit) ? priorSettings.*field : globalReaderSettingsBeforeBook.*field;
       }
     }
-    SETTINGS.embeddedStyle = currentSettings.embeddedStyle;
-    SETTINGS.focusReadingEnabled = currentSettings.focusReadingEnabled;
-    SETTINGS.guideReadingEnabled = currentSettings.guideReadingEnabled;
   }
   data.readerSettings = currentSettings;
   data.readerSettingsOverrideMask =
@@ -2183,8 +2202,13 @@ void EpubReaderActivity::saveCurrentBookReaderSettings() {
   data.autoPageTurnSeconds = lastAutoPageTurnIntervalSeconds;
   data.hasRenderModeOverride = currentSettings.epubRenderMode != static_cast<uint8_t>(EpubRenderMode::CrossInkDefault);
   data.renderMode = currentSettings.epubRenderMode;
-  if (!saveBookReaderSettingsFile(epub->getCachePath(), data)) return;
+  if (!saveBookReaderSettingsFile(epub->getCachePath(), data)) return false;
 
+  if (leavingSafeMode) {
+    SETTINGS.embeddedStyle = currentSettings.embeddedStyle;
+    SETTINGS.focusReadingEnabled = currentSettings.focusReadingEnabled;
+    SETTINGS.guideReadingEnabled = currentSettings.guideReadingEnabled;
+  }
   bookHasCustomReaderSettings = data.hasCustomReaderSettings;
   bookHasRenderModeOverride = data.hasRenderModeOverride;
   initialBookReaderSettings.hasAutoPageTurnInterval = bookHasAutoPageTurnInterval;
@@ -2195,6 +2219,39 @@ void EpubReaderActivity::saveCurrentBookReaderSettings() {
   initialBookReaderSettings.hasRenderModeOverride = data.hasRenderModeOverride;
   initialBookReaderSettings.renderMode = data.renderMode;
   initialBookReaderSettings.readerSettings = currentSettings;
+  return true;
+}
+
+bool EpubReaderActivity::promoteBookReaderSettingsToGlobal() {
+  if (!epub || !restoreGlobalReaderSettingsOnExit || bookReaderSettingsSuspendedForGlobalEdit ||
+      !saveCurrentBookReaderSettings()) {
+    return false;
+  }
+
+  if (section && section->isBuilding()) section->releaseBuildFile();
+  const auto& cachePath = epub->getCachePath();
+  auto data = loadBookReaderSettingsFile(cachePath);
+  if (!data.hasCustomReaderSettings) return false;
+
+  // The saved mask selects the user's choices even when Safe Mode is active.
+  const auto previousGlobals = globalReaderSettingsBeforeBook;
+  applyReaderSettingsOverrides(globalReaderSettingsBeforeBook, data.readerSettings, data.readerSettingsOverrideMask);
+  if (!saveGlobalSettingsPreservingBookOverrides()) {
+    globalReaderSettingsBeforeBook = previousGlobals;
+    return false;
+  }
+
+  // Clear the book's copy only after the defaults are safely on the SD card.
+  // A failed cleanup leaves the original settings available for a retry.
+  data.readerSettingsOverrideMask = 0;
+  data.hasCustomReaderSettings = false;
+  if (!saveBookReaderSettingsFile(cachePath, data)) return false;
+
+  initialBookReaderSettings.readerSettingsOverrideMask = 0;
+  initialBookReaderSettings.hasCustomReaderSettings = false;
+  captureReaderSettings(initialBookReaderSettings.readerSettings);
+  bookHasCustomReaderSettings = false;
+  return true;
 }
 
 void EpubReaderActivity::saveDictionaryFontForBook(const char* familyName, const uint8_t pointSize) {
@@ -2328,11 +2385,11 @@ void EpubReaderActivity::endGlobalSettingsEdit() {
   }
 }
 
-void EpubReaderActivity::saveReaderOptionsForBook(void* ctx) {
-  if (!ctx) {
-    return;
-  }
-  static_cast<EpubReaderActivity*>(ctx)->saveCurrentBookReaderSettings();
+bool EpubReaderActivity::saveReaderOptionsForBook(void* ctx) {
+  if (!ctx) return false;
+  auto& reader = *static_cast<EpubReaderActivity*>(ctx);
+  reader.saveCurrentBookReaderSettings();
+  return reader.bookHasCustomReaderSettings;
 }
 
 void EpubReaderActivity::saveDictionaryFontForBookReader(void* ctx, const char* familyName, const uint8_t pointSize) {
@@ -2874,7 +2931,7 @@ void EpubReaderActivity::openReaderMenu() {
       saveGlobalSettingsForBookReader, this, beginGlobalSettingsEditForBookReader, this,
       endGlobalSettingsEditForBookReader, this, bookSettings.dictionarySdFontFamilyName,
       bookSettings.dictionaryFontPointSize, bookSettings.hasDictionaryFontOverride, saveDictionaryFontForBookReader,
-      this, touchReaderDrawerState, std::move(buttonPreviewModel));
+      this, touchReaderDrawerState, std::move(buttonPreviewModel), bookHasCustomReaderSettings);
   if (!menuActivity) {
     LOG_ERR("ERS", "Could not allocate reader drawer");
     resumeReadingPaceTimer("reader_menu_oom");
@@ -4828,6 +4885,46 @@ void EpubReaderActivity::onReaderMenuConfirm(EpubReaderMenuAction action, const 
         }
         resumeReadingPaceTimer("reset_reader_settings_return");
         if (!settingsReset && returnToReaderMenu)
+          openReaderMenu();
+        else
+          requestUpdate();
+      });
+      break;
+    }
+    case EpubReaderMenuAction::SET_BOOK_READER_SETTINGS_AS_DEFAULT: {
+      pauseReadingPaceTimer("promote_reader_settings_confirm");
+      auto confirmation = makeUniqueNoThrow<ConfirmationActivity>(
+          renderer, mappedInput, tr(STR_SET_BOOK_READER_SETTINGS_AS_DEFAULT), "", false, true);
+      if (!confirmation) {
+        LOG_ERR("ERS", "Could not allocate reader defaults confirmation");
+        resumeReadingPaceTimer("promote_reader_settings_alloc_failed");
+        if (returnToReaderMenu)
+          openReaderMenu();
+        else
+          requestUpdate();
+        break;
+      }
+      startActivityForResult(std::move(confirmation), [this, returnToReaderMenu](const ActivityResult& result) {
+        if (result.isCancelled) {
+          resumeReadingPaceTimer("promote_reader_settings_cancelled");
+          if (returnToReaderMenu)
+            openReaderMenu();
+          else
+            requestUpdate();
+          return;
+        }
+
+        bool saved;
+        {
+          RenderLock lock(*this);
+          saved = promoteBookReaderSettingsToGlobal();
+        }
+        if (!saved) LOG_ERR("ERS", "Could not finish saving default reader settings");
+        drawToast(renderer,
+                  saved ? tr(STR_SAVED_AS_DEFAULT_READER_SETTINGS) : tr(STR_SAVE_DEFAULT_READER_SETTINGS_FAILED));
+        delay(1000);
+        resumeReadingPaceTimer("promote_reader_settings_return");
+        if (!saved && returnToReaderMenu)
           openReaderMenu();
         else
           requestUpdate();
