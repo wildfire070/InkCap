@@ -214,6 +214,7 @@
 - Prepare EPUBs while plugged in and asleep, starting with the current or last-opened EPUB and then the selected folder and its subfolders. Unplugging keeps the pages already prepared. Choose **Prepare Books While Charging** in System settings.
 - On touch devices, press and hold a book cover on Home to open its book menu in any theme.
 - Schedule Dark Mode to turn on and off automatically. Manual changes last until the next scheduled time (idea by irrg in CrossPoint #4317).
+- Add new option to save a book's font and layout options as the global default.
 
 ### Changed
 
@@ -280,6 +281,7 @@
 - Avoid re-indexing an EPUB chapter after a dictionary lookup when the reader font sizes can be restored (#1001).
 - Keep automatically generated clippings and crash reports out of Library, Recents, and next-book suggestions. They’re still available in Browse Files (adapted from CrossPoint #4471).
 - Reduce EPUB reading memory pressure from large stylesheets and SD fonts on X3 and X4.
+- Keep EPUB line breaks from adding paragraph spacing in poems and other text. Intentional blank lines and stanza gaps are preserved.
 
 ## [v2.0.0] - 2026-11-24
 
