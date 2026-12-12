@@ -3657,6 +3657,31 @@ TEST_F(ChapterHtmlSlimParserTest, InlinePageBreakKeepsHyphenatedWordTogetherWith
   EXPECT_EQ(parser.getAnchors(), (std::deque<std::pair<std::string, uint16_t>>{{"page_3", 0}, {"page_4", 0}}));
 }
 
+TEST_F(ChapterHtmlSlimParserTest, ClosingGuillemetWrapsWithStyledDash) {
+  renderer.textAdvancePerChar = 8;
+  renderer.spaceAdvance = 4;
+  parser.viewportWidth = 90;
+  parser.focusReadingEnabled = true;
+  ChapterHtmlSlimParser::startElement(&parser, "p", nullptr);
+  ChapterHtmlSlimParser::characterData(&parser, "hola ", 5);
+  ChapterHtmlSlimParser::startElement(&parser, "em", nullptr);
+  ChapterHtmlSlimParser::characterData(&parser, "foo—", sizeof("foo—") - 1);
+  ChapterHtmlSlimParser::endElement(&parser, "em");
+  ChapterHtmlSlimParser::characterData(&parser, "›", sizeof("›") - 1);
+  ChapterHtmlSlimParser::endElement(&parser, "p");
+  parser.makePages();
+
+  ASSERT_TRUE(parser.currentPage);
+  std::vector<std::string> lines;
+  for (const auto& element : parser.currentPage->elements) {
+    ASSERT_EQ(element->getTag(), TAG_PageLine);
+    const auto& block = *static_cast<PageLine&>(*element).getBlock();
+    auto& line = lines.emplace_back();
+    for (uint16_t i = 0; i < block.wordCount(); ++i) line += block.wordText(i);
+  }
+  EXPECT_EQ(lines, (std::vector<std::string>{"hola", "foo—›"}));
+}
+
 TEST_F(ChapterHtmlSlimParserTest, InlinePageBreakAtWrappedHyphenFollowsTheSuffix) {
   renderer.textAdvancePerChar = 4;
   renderer.spaceAdvance = 4;
@@ -4261,4 +4286,33 @@ TEST_F(ChapterHtmlSlimParserTest, RemovedByteOrderMarkRetainsItsSourceCharacter)
   ASSERT_EQ(parser.currentTextBlock->words.size(), 1U);
   EXPECT_EQ(parser.currentTextBlock->words[0], "before");
   EXPECT_EQ(parser.currentTextBlock->sourceLengthAt(0, 6), 7U);
+}
+
+TEST_F(ChapterHtmlSlimParserTest, TextTransformInheritsAndPreservesInlineWordBoundaries) {
+  constexpr auto fixture = R"EPUB(<html><body>
+  <div class="cap"><p>“chapter&#160;one&#8239;two <span style="text-transform: none">foo</span>bar</p>
+  <p style="white-space: pre">next sentence</p></div>
+  <p style="text-transform: uppercase">Dungeon café ελλάδα ґ європа</p>
+  <p style="text-transform: lowercase">CAFÉ ΈΝΑ Ґ ЄВРОПА</p>
+  </body></html>)EPUB";
+  cssParser.rulesBySelector_[".cap"] = CssParser::parseInlineStyle("text-transform: capitalize");
+  renderer.textAdvancePerChar = 4;
+  std::vector<std::vector<std::string>> lines;
+  parser.completePageFn = [&](std::unique_ptr<Page> page, uint16_t, uint16_t, uint32_t, uint32_t) {
+    for (const auto& element : page->elements) {
+      if (element->getTag() != TAG_PageLine) continue;
+      const auto& block = *static_cast<const PageLine&>(*element).getBlock();
+      std::vector<std::string> words;
+      for (size_t i = 0; i < block.wordCount(); ++i) words.emplace_back(block.wordText(i));
+      lines.push_back(std::move(words));
+    }
+  };
+  Storage.files[filepath] = fixture;
+  ASSERT_TRUE(parser.parseAndBuildPages());
+  EXPECT_EQ(lines, (std::vector<std::vector<std::string>>{
+                       {"“Chapter", " ", "One", " ", "Two", "foo", "bar"},
+                       {"Next", " ", "Sentence"},
+                       {"DUNGEON", "CAFÉ", "ΕΛΛΆΔΑ", "Ґ", "ЄВРОПА"},
+                       {"café", "ένα", "ґ", "європа"},
+                   }));
 }

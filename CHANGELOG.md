@@ -13,6 +13,10 @@
 - On touch devices, press and hold a book cover on Home to open its book menu in any theme.
 - Schedule Dark Mode to turn on and off automatically. Manual changes last until the next scheduled time (idea by irrg in CrossPoint #4317).
 - Add new option to save a book's font and layout options as the global default.
+- Show the installed version in the on-device Plugins list when the plugin provides one (CrossPoint #4597).
+
+- Turn on **Battery Logging** in System > Advanced to save wake and sleep battery readings to the SD card.
+- Show estimated EPUB reading speed on Dashboard Home and in per-book Reading Stats. The estimate builds across reading sessions and is saved with the book.
 
 ### Changed
 
@@ -23,6 +27,9 @@
 - Smaller firmware downloads, especially on X3 and X4, by packing built-in glyph records, sharing font and icon data, and including the BMI270 motion driver only on compatible hardware.
 - Paragraph Alignment in EPUBs applies to prose while keeping the book's alignment for headings, captions, images, and styled verse (inspired by CrossPoint #4682).
 - Keep reading data and EPUB caches in their existing `/.crosspoint` folders across firmware updates.
+- Use FreeType auto-hinting for built-in bitmap reading fonts on X3 and X4 and for newly generated SD font packs.
+- Default to Book's Style paragraph alignment with Extra Paragraph Spacing off on fresh setups. Saved reader settings are unchanged.
+- Open the installed Plugins list with one SD-card scan instead of two (CrossPoint #4651).
 
 ### Fixed
 
@@ -72,7 +79,7 @@
 - Keep spaces visible after EPUB words with positive kerning in SD-card fonts (CrossPoint #4553).
 - Reopen EPUBs directly to a saved page in Incremental mode and keep rebuilt pages after a layout change, even if you leave before the chapter finishes indexing.
 - Use less memory to open and refresh the Font Downloads catalog, especially on X3 and X4 (adapted from CrossPoint #4695).
-- Limit plugin network requests before sleep, including failed requests and sign-in retries, so remaining events can wait for the next connection (CrossPoint #3908).
+- Limit plugin network requests before sleep, including failed requests and sign-in retries, and give skipped plugins the first turn the next time the reader sleeps (CrossPoint #3908).
 - Reject incomplete USB serial screenshots instead of saving corrupted images (CrossPoint #4635). Save X3 captures at the correct 528 × 792 resolution.
 - Fall back to a regular upload when an HTTPS proxy prevents File Transfer from opening a WebSocket (CrossPoint #4684).
 - **Optimize & Upload** can repair common malformed EPUB markup that stops a book from indexing (CrossPoint #4686).
@@ -80,6 +87,14 @@
 - Keep automatically generated clippings and crash reports out of Library, Recents, and next-book suggestions. They’re still available in Browse Files (adapted from CrossPoint #4471).
 - Reduce EPUB reading memory pressure from large stylesheets and SD fonts on X3 and X4.
 - Keep EPUB line breaks from adding paragraph spacing in poems and other text. Intentional blank lines and stanza gaps are preserved.
+- On touch readers, pressing a physical Confirm button after typing in the Go to % keypad submits the number instead of entering another digit.
+- Translate the Dark Mode schedule and Set as Default Reader Settings controls and messages.
+- Honor publisher capitalization in EPUBs and fill missing embedded-font letters from the reader font (CrossPoint #4712).
+- Preserve more detail in Cover Grid artwork by dithering at the final cover size.
+- Show an explicit **OFF** option for Auto Page Turn without clearing the saved interval.
+- Find more dictionary entries for capitalized words in Greek, Cyrillic, and accented Latin text (CrossPoint #4724).
+- Keep closing punctuation with the preceding dash when wrapping EPUB text, including in Focus Reading (CrossPoint #4732).
+- Resume EPUBs at the synced reading position from newer KOReader and Kobalt builds (CrossPoint #4688).
 
 ## [v2.0.0] - 2026-11-24
 

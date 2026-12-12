@@ -31,6 +31,7 @@
 
 #include "KOReaderCredentialStore.h"
 #include "KOReaderHttpBounds.h"
+#include "KOReaderXPath.h"
 #include "Memory.h"
 #include "SyncJsonAllocator.h"
 
@@ -509,6 +510,7 @@ KOReaderSyncClient::Error KOReaderSyncClient::getProgress(const std::string& doc
 
   outProgress.document = documentHash;
   outProgress.progress = doc["progress"] | "";
+  normalizeEpubBodies(outProgress.progress);
   outProgress.percentage = doc["percentage"].as<float>();
   outProgress.device = doc["device"].as<std::string>();
   outProgress.deviceId = doc["device_id"].as<std::string>();
@@ -527,6 +529,7 @@ KOReaderSyncClient::Error KOReaderSyncClient::getProgress(const std::string& doc
       const uint16_t para = pos["para"].as<uint16_t>();
       if (para > 0) rich.paragraphIndex = para;
       rich.xpath = pos["xpath"].as<const char*>() ? pos["xpath"].as<const char*>() : "";
+      normalizeEpubBodies(rich.xpath);
       LOG_DBG("KOSync", "Got rich position: spine=%u page=%u/%u para=%u", rich.spineIndex, rich.pageNumber,
               rich.totalPages, para);
       outProgress.position = std::move(rich);
@@ -745,6 +748,7 @@ KOReaderSyncClient::Error parseChangesPage(const JsonDocument& doc, KOReaderSync
     }
     change.percentage = entry["percentage"].as<float>();
     change.progress = progress;
+    normalizeEpubBodies(change.progress);
     change.device = entry["device"].as<const char*>() ? entry["device"].as<const char*>() : "";
     change.timestamp = entry["timestamp"].as<int64_t>();
     const JsonObjectConst pos = entry["position"].as<JsonObjectConst>();
@@ -758,6 +762,7 @@ KOReaderSyncClient::Error parseChangesPage(const JsonDocument& doc, KOReaderSync
       const uint16_t para = pos["para"].as<uint16_t>();
       if (para > 0) rich.paragraphIndex = para;
       rich.xpath = pos["xpath"].as<const char*>() ? pos["xpath"].as<const char*>() : "";
+      normalizeEpubBodies(rich.xpath);
       change.position = std::move(rich);
     }
     ++page.count;
