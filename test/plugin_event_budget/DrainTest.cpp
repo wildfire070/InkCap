@@ -18,7 +18,11 @@ void delay(uint32_t ms) { freeink::fakeNow += ms; }
 
 namespace PluginLocations {
 std::vector<Entry> entries;
-std::vector<Entry> scanPlugins() { return entries; }
+unsigned scans = 0;
+std::vector<Entry> scanPlugins() {
+  ++scans;
+  return entries;
+}
 std::string findPluginDir(const char*) { return {}; }
 }  // namespace PluginLocations
 
@@ -67,6 +71,7 @@ class PluginSleepBudget : public testing::Test {
   void SetUp() override {
     Storage.files.clear();
     PluginLocations::entries.clear();
+    pluginevents::refreshSubscriptions();
     freeink::fakeNow = 0;
     SecureHttpClient::sends = 0;
     SecureHttpClient::sent.clear();
@@ -79,6 +84,67 @@ class PluginSleepBudget : public testing::Test {
     WIFI_STORE = {};
   }
 };
+
+TEST_F(PluginSleepBudget, PickerRefreshReusesInstalledEntriesWithoutRescanning) {
+  add("old", manifest, "");
+  pluginevents::refreshSubscriptions();
+  ASSERT_NE(pluginevents::subscriptionMask("old"), 0);
+
+  PluginLocations::entries = {{"new", "/.plugins/new", false, true, false}, {"web", "/plugins/web", true, false, true}};
+  Storage.files["/.plugins/new/device.json"] = manifest;
+  Storage.files["/plugins/web/device.json"] = manifest;
+  const unsigned before = PluginLocations::scans;
+  const auto snapshot = PluginLocations::scanPlugins();
+  pluginevents::refreshSubscriptions(snapshot);
+
+  EXPECT_EQ(PluginLocations::scans, before + 1);
+  EXPECT_EQ(pluginevents::subscriptionMask("old"), 0);
+  EXPECT_NE(pluginevents::subscriptionMask("new"), 0);
+  EXPECT_EQ(pluginevents::subscriptionMask("web"), 0);
+
+  PluginLocations::entries.clear();
+  pluginevents::refreshSubscriptions();
+  EXPECT_EQ(PluginLocations::scans, before + 2);
+  EXPECT_EQ(pluginevents::subscriptionMask("new"), 0);
+}
+
+TEST_F(PluginSleepBudget, ContinuesAtTheFirstUnvisitedSubscriberNextSleep) {
+  const std::vector<std::string> names = {"a", "b", "c", "d", "e"};
+  const auto event = [](const std::string& name) {
+    return "{\"e\":\"sleep.enter\",\"id\":\"" + name + "\",\"ts\":2}\n";
+  };
+  for (const auto& name : names) add(name, manifest, oneSleep + event(name + "1"));
+
+  pluginevents::refreshSubscriptions();
+  pluginevents::deliverSleepEvents();
+  ASSERT_EQ(SecureHttpClient::sent.size(), 4u);
+  EXPECT_EQ(SecureHttpClient::sent.back().url, "https://example.test/d1");
+  EXPECT_EQ(Storage.files[queuePath("e")], oneSleep + event("e1"));
+
+  for (const auto& name : names) Storage.files[queuePath(name)] += event(name + "2");
+  pluginevents::refreshSubscriptions();
+  pluginevents::deliverSleepEvents();
+  ASSERT_EQ(SecureHttpClient::sent.size(), 8u);
+  EXPECT_EQ(SecureHttpClient::sent[4].url, "https://example.test/e2");
+  EXPECT_EQ(Storage.files[queuePath("e")], oneSleep + event("e1"));
+  EXPECT_EQ(Storage.files[queuePath("d")], oneSleep + event("d2"));
+}
+
+TEST_F(PluginSleepBudget, TimeoutStillLetsTheNextSubscriberStartNextSleep) {
+  add("a", manifest, oneSleep);
+  add("b", manifest, twoSleep);
+  SecureHttpClient::replies = {{200, "partial", 10000}, {200, "", 1}, {200, "", 1}};
+  pluginevents::refreshSubscriptions();
+  pluginevents::deliverSleepEvents();
+  ASSERT_EQ(SecureHttpClient::sent.size(), 1u);
+  EXPECT_EQ(Storage.files[queuePath("a")], oneSleep);
+
+  pluginevents::refreshSubscriptions();
+  pluginevents::deliverSleepEvents();
+  ASSERT_EQ(SecureHttpClient::sent.size(), 3u);
+  EXPECT_EQ(SecureHttpClient::sent[1].url, "https://example.test/sleep2");
+  EXPECT_EQ(SecureHttpClient::sent[2].url, "https://example.test/sleep1");
+}
 
 TEST_F(PluginSleepBudget, NewestSleepRunsFirstAndSharesFourSlotsWithConnect) {
   add("a", manifest, oneSleep + oneConnect + twoSleep + twoConnect + oneConnect + twoConnect + nonConnect);

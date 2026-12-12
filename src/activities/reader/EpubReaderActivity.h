@@ -22,6 +22,7 @@
 
 #include "BookLoadingFeedback.h"
 #include "BookPageEstimate.h"
+#include "BookReadingSpeed.h"
 #include "BookReadingStats.h"
 #include "BookStatus.h"
 #include "BookmarkStore.h"
@@ -133,6 +134,9 @@ class EpubReaderActivity final : public Activity {
   // uses pagesUntilFullRefresh independently.
   bool cleanImageBasePending = false;
   bool skipRecentBookUpdateOnEntry = false;
+  bool recentBookUpdatePending = false;
+  std::atomic<bool> firstOpenPagePresented{false};
+  void flushFirstOpenRecents();
   int cachedSpineIndex = 0;
   int cachedChapterPageNumber = 0;
   int cachedTocIndex = -1;  // resolved against the old layout before a settings-driven reset
@@ -160,6 +164,7 @@ class EpubReaderActivity final : public Activity {
     bool valid = false;
   } chapterGroupEstimate;
   bool pendingRelayoutReposition = false;
+  bool pendingSavedPositionResume = false;
   uint16_t cachedPageParagraphIndex = UINT16_MAX;
   uint16_t cachedPageParagraphOffset = 0;
   uint16_t cachedPageParagraphSpan = 0;
@@ -199,6 +204,9 @@ class EpubReaderActivity final : public Activity {
   uint16_t sessionPaceSampleCount = 0;
   BookPageEstimate bookPageEstimate;
   StableReadingPace stableReadingPace;
+  ReadingSpeedPageWords readingSpeedPageWords;
+  bool readingSpeedContinuation = false;
+  bool readingSpeedWarmupPending = true;
   // A display fallback while fresh text pace or chapter density is unavailable.
   mutable uint32_t lastBookTimeLeftSeconds = 0;
   mutable uint32_t lastChapterTimeLeftSeconds = 0;
@@ -554,7 +562,7 @@ class EpubReaderActivity final : public Activity {
   // (used after a settings change re-paginates a chapter). Returns true if currentPage moved.
   bool isRelayoutCatchUpComplete() const;
   bool isRelayoutCatchUpComplete(const Section& candidate) const;
-  bool applyDeferredReposition();
+  bool applyDeferredReposition(bool resumeUsingMatchingCache);
   // Saves are suppressed while a footnote preview is on screen so the preview's own
   // position cannot overwrite the reader's. Set allowDuringFootnotePreview for the
   // deliberate on-exit save of the pre-footnote origin, which is the position the
@@ -681,24 +689,27 @@ class EpubReaderActivity final : public Activity {
   bool restoreSavedPosition(int deferredDepth = 0);
 
   BookLoadingFeedback openingFeedback;
+  const bool fromBookSelection;
 
  public:
   explicit EpubReaderActivity(GfxRenderer& renderer, MappedInputManager& mappedInput, std::unique_ptr<Epub> epub,
                               const BookReaderSettingsData& readerSettings, int initialRefreshCountdown,
                               bool cleanImageBaseOnEntry = false, bool skipRecentBookUpdateOnEntry = false,
-                              BookLoadingFeedback openingFeedback = {})
+                              BookLoadingFeedback openingFeedback = {}, bool fromBookSelection = false)
       : Activity("EpubReader", renderer, mappedInput),
         epub(std::move(epub)),
         initialBookReaderSettings(readerSettings),
         pagesUntilFullRefresh(initialRefreshCountdown),
         cleanImageBasePending(cleanImageBaseOnEntry),
         skipRecentBookUpdateOnEntry(skipRecentBookUpdateOnEntry),
-        openingFeedback(openingFeedback) {}
+        openingFeedback(openingFeedback),
+        fromBookSelection(fromBookSelection) {}
   // Set from APP_STATE.ao3LibraryReturnIndex in onEnter(); -1 unless opened from the AO3 library.
   void onEnter() override;
   void onExit() override;
   void prepareForSleep() override {
     suspendNextChapterBuild();
+    flushFirstOpenRecents();
     if (!saveReadingProgress()) LOG_ERR("PEVT", "Reader progress save failed before sleep");
     pluginEvents.poll(getCurrentBookPath());
     pluginEvents.flush(getCurrentBookPath());
@@ -707,6 +718,9 @@ class EpubReaderActivity final : public Activity {
   void render(RenderLock&& lock) override;
   bool handleTwoFingerSwipeAction(CrossPointSettings::TWO_FINGER_SWIPE_ACTION action) override;
   bool handleTwoFingerRotation(bool clockwise) override;
+#if CROSSINK_APP_CAP_TOUCH
+  void cancelPendingReaderPinch() override { pinchFontGesture.cancel(); }
+#endif
   bool prepareManualRefresh() override {
     pagesUntilFullRefresh = -1;
     cleanImageBasePending = true;

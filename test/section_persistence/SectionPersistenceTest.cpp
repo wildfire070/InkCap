@@ -103,7 +103,14 @@ namespace {
 // retires 124/0xED below.
 // This sync (upstream v126-127: chapter image proportions kept inside CSS bounds, and spaces
 // preserved after kerned SD-font words) retires 125/0xEE below.
-constexpr uint8_t kFullVersion = 127;
+// This sync (upstream v128-129: honor EPUB text case and fill missing publisher glyphs,
+// then keep closing punctuation attached to explicit hyphens and em dashes) retires
+// 127/0x82 and 128/0x83 below in turn.
+constexpr uint8_t kFullVersion = 129;
+constexpr uint8_t kPreDashPunctuationFullVersion = 128;  // former-current, superseded by v129
+constexpr uint8_t kPreDashPunctuationPartialVersion = 0x83;  // (closing punctuation stays with the dash)
+constexpr uint8_t kPreTextCaseFullVersion = 127;  // former-current, superseded by v128 (EPUB text
+constexpr uint8_t kPreTextCasePartialVersion = 0x82;  // case + missing publisher glyphs)
 constexpr uint8_t kPreKernedSdFontSpacingFullVersion = 126;  // former-current, superseded by v127 (preserve
 constexpr uint8_t kPreKernedSdFontSpacingPartialVersion = 0xEF;  // spaces after kerned SD-font words)
 constexpr uint8_t kPreImageProportionsFullVersion = 125;  // former-current, superseded by v126 (keep chapter
@@ -169,7 +176,7 @@ constexpr uint8_t kPreImageAlignmentPartialVersion = 0xCF;
 constexpr uint8_t kPreFieldsetFullVersion = 93;
 constexpr uint8_t kPreFieldsetPartialVersion = 0xCE;
 constexpr uint8_t kS3BitmapFullVersion = 90;
-constexpr uint8_t kPartialVersion = 0x82;
+constexpr uint8_t kPartialVersion = 0x84;
 constexpr uint8_t kS3BitmapPartialVersion = 0xCB;
 constexpr uint8_t kC3BitmapFullVersion = 89;
 constexpr uint8_t kC3BitmapPartialVersion = 0xCA;
@@ -1058,7 +1065,9 @@ TEST_F(SectionPersistenceTest, FailedAppendCursorRestoreAbandonsTempAndKeepsLast
 
 TEST_F(SectionPersistenceTest, RejectsCachesFromPreviousLayoutRevisions) {
   for (const uint8_t staleVersion :
-       {kPreKernedSdFontSpacingFullVersion, kPreKernedSdFontSpacingPartialVersion,
+       {kPreDashPunctuationFullVersion, kPreDashPunctuationPartialVersion,
+        kPreTextCaseFullVersion, kPreTextCasePartialVersion,
+        kPreKernedSdFontSpacingFullVersion, kPreKernedSdFontSpacingPartialVersion,
         kPreImageProportionsFullVersion, kPreImageProportionsPartialVersion,
         uint8_t{123}, uint8_t{0xEC},  // never a real on-disk value; bundled with v124 in one jump
         kPreWordJoinFullVersion, kPreWordJoinPartialVersion,
@@ -1237,6 +1246,28 @@ TEST_F(SectionPersistenceTest, ChangedPatternsInvalidateCompleteAndPartialSectio
     ASSERT_TRUE(harness.commit(version, version == kPartialVersion ? 100 : 0, 200));
     harness.finishSuccessfulCommit();
     testHyphenationIdentity = 42;
+    Section reopened(harness.epub, 0, harness.renderer);
+    EXPECT_FALSE(reopened.loadSectionFile(harness.spec));
+  }
+}
+
+TEST_F(SectionPersistenceTest, DashPunctuationInvalidatesCompleteAndSuspendedSections) {
+  for (const bool partial : {false, true}) {
+    Storage.reset();
+    SectionHarness harness;
+    harness.begin();
+    harness.appendPages(1);
+    ASSERT_TRUE(harness.commit(partial ? kPartialVersion : kFullVersion, partial ? 100 : 0, 200));
+    harness.finishSuccessfulCommit();
+    {
+      Section current(harness.epub, 0, harness.renderer);
+      ASSERT_TRUE(current.loadSectionFile(harness.spec));
+      EXPECT_EQ(current.isPartial(), partial);
+    }
+    auto bytes = Storage.bytes(harness.section.filePath);
+    ASSERT_GT(bytes.size(), sizeof(uint32_t));
+    bytes[sizeof(uint32_t)] = partial ? kPreDashPunctuationPartialVersion : kPreDashPunctuationFullVersion;
+    Storage.put(harness.section.filePath, bytes);
     Section reopened(harness.epub, 0, harness.renderer);
     EXPECT_FALSE(reopened.loadSectionFile(harness.spec));
   }

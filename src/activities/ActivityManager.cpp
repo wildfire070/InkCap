@@ -1,9 +1,5 @@
 #include "ActivityManager.h"
 
-#if FREEINK_DEVICE_PICCO && CROSSINK_BATTERY_DIAG_LOG
-#include "util/BatteryDiagnosticLog.h"
-#endif
-
 #include "activities/plugins/PluginCatalogActivity.h"
 
 #if CROSSINK_SCALABLE_FONTS
@@ -60,6 +56,7 @@
 #include "settings/OpdsServerListActivity.h"
 #include "settings/ReleaseNotesActivity.h"
 #include "settings/SettingsActivity.h"
+#include "util/BatteryDiagnosticLog.h"
 #include "util/FrontlightPanelActivity.h"
 #include "util/FullScreenMessageActivity.h"
 #include "util/PluginEvents.h"
@@ -458,6 +455,14 @@ bool applyEdgeSlideAction(Activity& activity, MappedInputManager& mappedInput, A
 }
 #endif
 
+void cancelReaderPinch(Activity& activity) {
+#if CROSSINK_APP_CAP_TOUCH
+  activity.cancelPendingReaderPinch();
+#else
+  (void)activity;
+#endif
+}
+
 bool applyTwoFingerRotation(Activity& activity, MappedInputManager& mappedInput) {
   if (!SETTINGS.twoFingerRotationEnabled) return false;
   MappedInputManager::CompletedRotation completed;
@@ -594,6 +599,7 @@ void ActivityManager::loop(const bool isolatedInput) {
     mappedInput.setPowerAsConfirmInReaderMode(currentActivity->allowPowerAsConfirmInReaderMode());
 
     if (isolatedInput || currentActivity->blocksGlobalInput()) {
+      cancelReaderPinch(*currentActivity);
 #if CROSSINK_APP_CAP_TOUCH
       if (edgeLightSwipe.active) finishLiveLightSwipe(edgeLightSwipe, *this);
       if (twoFingerLightSwipe.tracking) finishLiveLightSwipe(twoFingerLightSwipe, *this);
@@ -605,6 +611,7 @@ void ActivityManager::loop(const bool isolatedInput) {
       if (currentActivity->name != "FrontlightPanel" &&
           applyLiveTwoFingerLightSwipe(*currentActivity, mappedInput, renderer, *this, twoFingerLightSwipe,
                                        edgeLightSwipe)) {
+        cancelReaderPinch(*currentActivity);
         return;
       }
 #endif
@@ -612,12 +619,14 @@ void ActivityManager::loop(const bool isolatedInput) {
       // activity gestures. A rotation has priority over translation in the SDK,
       // so a contact sequence can trigger at most one action here.
       if (applyTwoFingerRotation(*currentActivity, mappedInput)) {
+        cancelReaderPinch(*currentActivity);
         return;
       }
 
       // The frontlight panel owns its own sliders.
       if (currentActivity->name != "FrontlightPanel" &&
           applyTwoFingerSwipeAction(*currentActivity, mappedInput, renderer, *this)) {
+        cancelReaderPinch(*currentActivity);
         return;
       }
 
@@ -762,6 +771,7 @@ void ActivityManager::processPendingActivities() {
         }
       } else if (pendingAction == PendingAction::Push) {
         // Move current activity to stack
+        if (currentActivity) cancelReaderPinch(*currentActivity);
         stackActivities.push_back(std::move(currentActivity));
       }
       pendingAction = PendingAction::None;
@@ -942,10 +952,12 @@ bool ActivityManager::handleQuickLockUnlock(const QuickLockTrigger trigger) {
 }
 
 void ActivityManager::notifyInputLockChanged(const bool locked) {
-  if (currentActivity) currentActivity->onInputLockChanged(locked);
-  for (const auto& activity : stackActivities) {
-    activity->onInputLockChanged(locked);
-  }
+  const auto notify = [locked](Activity& activity) {
+    if (locked) cancelReaderPinch(activity);
+    activity.onInputLockChanged(locked);
+  };
+  if (currentActivity) notify(*currentActivity);
+  for (const auto& activity : stackActivities) notify(*activity);
 }
 
 void ActivityManager::notifyUserInput() {
@@ -1174,12 +1186,18 @@ bool ActivityManager::goToOpdsServer(const uint32_t serverIndex, const bool netw
 }
 
 void ActivityManager::goToReader(std::string path, const bool suppressBackRelease, const bool allowFastInitialRefresh,
-                                 const bool cleanImageBaseOnEntry, const ReaderOpeningNotice notice) {
+                                 const bool cleanImageBaseOnEntry, const ReaderOpeningNotice notice,
+                                 const bool fromBookSelection) {
   // OPDS credentials are unrelated to local reading and may contain several
   // heap-backed strings. Home reloads them lazily when it becomes active.
   OPDS_STORE.release();
   replaceActivity(std::make_unique<ReaderActivity>(renderer, mappedInput, std::move(path), suppressBackRelease,
-                                                   allowFastInitialRefresh, cleanImageBaseOnEntry, notice));
+                                                   allowFastInitialRefresh, cleanImageBaseOnEntry, notice,
+                                                   fromBookSelection));
+}
+
+void ActivityManager::goToSelectedBook(std::string path) {
+  goToReader(std::move(path), false, false, false, ReaderOpeningNotice::Delayed, true);
 }
 
 void ActivityManager::goToReaderAndRunMenuAction(std::string path, const uint8_t action) {

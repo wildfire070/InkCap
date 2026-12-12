@@ -166,6 +166,111 @@ extern CrossPointSettings::SHORT_PWRBTN getPowerButtonAction();
 struct EpubReaderCompletionSmokeTest {
   static std::optional<uint32_t> statusAnchor;
 
+  static bool readingSpeed(uint32_t& expected) {
+    static int step = 0;
+    static int lastPage = -1;
+    static int lastSpine = -1;
+    static uint32_t words = 0;
+    static uint32_t seconds = 0;
+    if (expected > 0) {
+      const auto* stats = dynamic_cast<BookStatsActivity*>(activityManager.simulatorCurrentActivity());
+      if (!stats) return false;
+      if (stats->estimatedReadingSpeed != expected) std::_Exit(1);
+      return true;
+    }
+    auto* reader = dynamic_cast<EpubReaderActivity*>(activityManager.simulatorCurrentActivity());
+    RenderLock lock(RenderLock::Mode::Try);
+    if (!lock.ownsLock() || !reader || !reader->section || reader->lastPresentedPage < 0 ||
+        (reader->lastPresentedPage == lastPage && reader->lastPresentedSpine == lastSpine))
+      return false;
+    lastPage = reader->lastPresentedPage;
+    lastSpine = reader->lastPresentedSpine;
+    if (!reader->statsTrackingActive || reader->readingSpeedPageWords.words < 20) std::_Exit(1);
+    if (step < 4 || words < BookReadingSpeed::minimumWords || step < 7) {
+      if (reader->stats.readingSpeed.wordsPerMinute() != 0) std::_Exit(1);
+      uint32_t elapsed = 16;
+      const char* input = step == 1 ? "auto" : "button";
+      if (step == 2) elapsed = 1;
+      if (step == 3) elapsed = SETTINGS.getReadingIdleTimeThresholdSeconds() + 2;
+      if (step >= 4) {
+        elapsed = step == 4 ? 40 : 20;
+        words += reader->readingSpeedPageWords.words;
+        seconds += elapsed;
+      }
+      reader->pageShownAtMs = millis() - elapsed * 1000UL;
+      if (reader->pageShownAtMs == 0) --reader->pageShownAtMs;
+      ++step;
+      reader->pageTurn(lock, true, input);
+      return false;
+    }
+    expected = (words * 60U + seconds / 2U) / seconds;
+    if (!expected || reader->stats.readingSpeed.wordsPerMinute() != expected) std::_Exit(1);
+    lock.unlock();
+    reader->onReaderMenuConfirm(EpubReaderMenuAction::READING_STATS);
+    return false;
+  }
+
+  static bool readingSpeedAfterReopen(uint32_t& expected) {
+    static int turns = 0;
+    static int lastPage = -1;
+    static int lastSpine = -1;
+    static uint32_t words = 0;
+    static uint32_t seconds = 0;
+    auto* reader = dynamic_cast<EpubReaderActivity*>(activityManager.simulatorCurrentActivity());
+    RenderLock lock(RenderLock::Mode::Try);
+    if (!lock.ownsLock() || !reader || !reader->section || reader->lastPresentedPage < 0 ||
+        (reader->lastPresentedPage == lastPage && reader->lastPresentedSpine == lastSpine))
+      return false;
+    lastPage = reader->lastPresentedPage;
+    lastSpine = reader->lastPresentedSpine;
+    const auto& speed = reader->stats.readingSpeed;
+    if (turns == 0 && speed.wordsPerMinute() != expected) std::_Exit(1);
+    if (turns == 2) {
+      if (speed.words != words || speed.seconds != seconds) std::_Exit(1);
+      expected = (words * 60U + seconds / 2U) / seconds;
+      if (speed.wordsPerMinute() != expected) std::_Exit(1);
+      if (std::getenv("CROSSINK_SIMULATOR_SMOKE_RESET_READING_SPEED")) {
+        const auto readingSeconds = reader->stats.totalReadingSeconds;
+        const auto pagesTurned = reader->stats.totalPagesTurned;
+        const auto currentPage = reader->section->currentPage;
+        const auto currentSpine = reader->currentSpineIndex;
+        reader->resetPageReadingPace();
+        if (speed.wordsPerMinute() != expected) std::_Exit(1);
+        lock.unlock();
+        reader->onReaderMenuConfirm(EpubReaderMenuAction::RESET_READING_PACE);
+        const auto saved = BookReadingStats::load(reader->epub->getCachePath());
+        if (speed.samples || speed.words || speed.seconds || saved.readingSpeed.samples || saved.readingSpeed.words ||
+            saved.readingSpeed.seconds || !reader->readingSpeedWarmupPending ||
+            reader->stats.totalReadingSeconds != readingSeconds || saved.totalReadingSeconds != readingSeconds ||
+            reader->stats.totalPagesTurned != pagesTurned || saved.totalPagesTurned != pagesTurned ||
+            reader->currentSpineIndex != currentSpine || reader->section->currentPage != currentPage)
+          std::_Exit(1);
+        LOG_INF("SMOKE", "Reset Reading Pace cleared saved WPM without clearing book stats or progress");
+        expected = 0;
+      }
+      return true;
+    }
+
+    constexpr uint32_t elapsed = 37;
+    if (turns == 1 && reader->readingSpeedPageWords.words < 15) std::_Exit(1);
+    words = speed.words + (turns == 1 ? reader->readingSpeedPageWords.words : 0U);
+    seconds = speed.seconds + (turns == 1 ? elapsed : 0U);
+    reader->pageShownAtMs = millis() - elapsed * 1000UL;
+    if (reader->pageShownAtMs == 0) --reader->pageShownAtMs;
+    ++turns;
+    reader->pageTurn(lock, true, "button");
+    return false;
+  }
+
+  static void openHomeReadingStats() {
+    static_cast<HomeActivity*>(activityManager.simulatorCurrentActivity())->onReadingStatsOpen();
+  }
+
+  static bool homeReadingStatsMatches(const char* bookPath, uint32_t expected) {
+    const auto* stats = static_cast<BookStatsActivity*>(activityManager.simulatorCurrentActivity());
+    return bookPath && stats->syncBookPath == bookPath && stats->estimatedReadingSpeed == expected;
+  }
+
   static std::optional<bool> nextChapterPrefetch(EpubReaderActivity& reader) {
     static bool interrupted = false;
     static bool turned = false;
@@ -5412,9 +5517,23 @@ class SimulatorSmokeTest {
     SETTINGS.toJson(saved);
     const auto all = getSettingsList();
     const auto advanced = buildSystemAdvancedSettingsList(all);
-    if (advanced.size() != 1 || advanced[0].valuePtr != &CrossPointSettings::wifiTransmitPower ||
+    if (advanced.size() != 2 || advanced[0].valuePtr != &CrossPointSettings::wifiTransmitPower ||
         advanced[0].enumRawValues != std::vector<uint8_t>({0, 60, 34, 20, 8}))
       fail("Wi-Fi power menu does not expose the supported driver limits");
+    if (advanced[1].nameId != StrId::STR_BATTERY_LOGGING ||
+        advanced[1].valuePtr != &CrossPointSettings::batteryLogging || advanced[1].type != SettingType::TOGGLE)
+      fail("Battery Logging is missing from Advanced settings");
+    for (const uint8_t enabled : {uint8_t{0}, uint8_t{1}}) {
+      saved["batteryLogging"] = enabled;
+      if (!SETTINGS.fromJson(saved.as<JsonVariantConst>()) || !SETTINGS.saveToFile())
+        fail("Could not save Battery Logging");
+      SETTINGS.batteryLogging = !enabled;
+      if (!SETTINGS.loadFromFile() || SETTINGS.batteryLogging != enabled)
+        fail("Battery Logging did not survive a settings reload");
+    }
+    saved.remove("batteryLogging");
+    SETTINGS.fromJson(saved.as<JsonVariantConst>());
+    if (SETTINGS.batteryLogging != 0) fail("Battery Logging must be opt-in when upgrading");
 
     for (const uint8_t power : WifiTransmitPower::TRANSMIT_POWER_LEVELS) {
       saved["wifiTransmitPower"] = power;
@@ -10953,6 +11072,43 @@ class SimulatorSmokeTest {
     switch (step) {
       case SmokeStep::Start:
         LOG_INF("SMOKE", "Starting simulator smoke test");
+        if (std::getenv("CROSSINK_SIMULATOR_SMOKE_READING_SPEED")) {
+          RenderLock lock;
+          SETTINGS.trackReadingStats = 1;
+          SETTINGS.uiTheme = CrossPointSettings::DASHBOARD;
+          UITheme::getInstance().reload();
+          step = SmokeStep::Sleep;
+          break;
+        }
+#if CROSSINK_APP_CAP_TOUCH
+        if (std::getenv("CROSSINK_SIMULATOR_SMOKE_CLIPPING_SELECTION")) {
+          step = SmokeStep::Sleep;  // Open the reader fixture without unrelated startup checks.
+          break;
+        }
+#endif
+        if (const char* scenario = std::getenv("CROSSINK_SIMULATOR_SMOKE_PARAGRAPH_DEFAULTS")) {
+          const std::string_view mode{scenario};
+          const bool useDefaults = mode == "fresh" || mode == "partial";
+          const uint8_t expectedAlignment = useDefaults        ? CrossPointSettings::BOOK_STYLE
+                                            : mode == "legacy" ? CrossPointSettings::RIGHT_ALIGN
+                                            : mode == "binary" ? CrossPointSettings::CENTER_ALIGN
+                                                               : CrossPointSettings::JUSTIFIED;
+          const bool expectedExtraSpacing = !useDefaults;
+          const auto spec = SETTINGS.readerRenderSpec(160, 200);
+          if (spec.paragraphAlignment != expectedAlignment || spec.extraParagraphSpacing != expectedExtraSpacing) {
+            fail("Unexpected paragraph layout after %s boot: alignment=%u extraSpacing=%u", scenario,
+                 static_cast<unsigned>(spec.paragraphAlignment), static_cast<unsigned>(spec.extraParagraphSpacing));
+          }
+          if (!SETTINGS.saveToFile()) fail("Could not save paragraph settings");
+          SETTINGS.paragraphAlignment = CrossPointSettings::LEFT_ALIGN;
+          SETTINGS.extraParagraphSpacing = !expectedExtraSpacing;
+          if (!SETTINGS.loadFromFile() || SETTINGS.paragraphAlignment != expectedAlignment ||
+              static_cast<bool>(SETTINGS.extraParagraphSpacing) != expectedExtraSpacing) {
+            fail("Paragraph settings did not survive the %s save/reload", scenario);
+          }
+          LOG_INF("SMOKE", "Reader paragraph defaults and saved choices passed (%s)", scenario);
+          std::_Exit(0);
+        }
         if (std::getenv("CROSSINK_SIMULATOR_SMOKE_DICTIONARY_HINTS")) {
           RenderLock lock;
           const auto capture = [&](const std::string& name) { captureStatusBarScreen(name.c_str()); };
@@ -12534,6 +12690,59 @@ class SimulatorSmokeTest {
       }
 
       case SmokeStep::Reader:
+        if (std::getenv("CROSSINK_SIMULATOR_SMOKE_READING_SPEED")) {
+          static uint32_t expected = 0;
+          enum class SpeedSmoke { Read, OpenStatsFromHome, CheckHomeStats, VerifyPersistence, ReadAgain, CheckSleep };
+          static auto speedStep = SpeedSmoke::Read;
+          if (speedStep == SpeedSmoke::Read) {
+            if (EpubReaderCompletionSmokeTest::readingSpeed(expected)) {
+              captureStatusBarScreen("estimated-reading-speed");
+              speedStep = SpeedSmoke::OpenStatsFromHome;
+              activityManager.goHome();
+            }
+          } else if (speedStep == SpeedSmoke::CheckHomeStats && activityManager.isCurrentActivityNamed("BookStats")) {
+            const char* bookPath = std::getenv("CROSSINK_SIMULATOR_SMOKE_BOOK");
+            if (!EpubReaderCompletionSmokeTest::homeReadingStatsMatches(bookPath, expected))
+              fail("Reading Stats opened from Home did not use the Dashboard reading speed");
+            if (activityManager.requestUpdateAndWait() != RequestUpdateResult::Rendered)
+              fail("Reading Stats opened from Home did not render");
+            captureStatusBarScreen("home-per-book-estimated-reading-speed");
+            speedStep = SpeedSmoke::VerifyPersistence;
+            activityManager.goHome();
+          } else if (speedStep == SpeedSmoke::ReadAgain) {
+            if (EpubReaderCompletionSmokeTest::readingSpeedAfterReopen(expected)) {
+              activityManager.goToSleep();
+              speedStep = SpeedSmoke::CheckSleep;
+            }
+          } else if (activityManager.isCurrentActivityNamed("Home") ||
+                     (speedStep == SpeedSmoke::CheckSleep && activityManager.isCurrentActivityNamed("Sleep"))) {
+            const char* bookPath = std::getenv("CROSSINK_SIMULATOR_SMOKE_BOOK");
+            if (!bookPath) fail("Reading speed fixture has no book path");
+            const auto cachePath = Epub::cachePathForFilePath(bookPath, "/.crosspoint");
+            if (BookReadingStats::load(cachePath).readingSpeed.wordsPerMinute() != expected ||
+                BookReadingStats::load(Epub::cachePathForFilePath("/other-book.epub", "/.crosspoint"))
+                        .readingSpeed.wordsPerMinute() != 0)
+              fail("Reading speed was not saved to the right book's stats");
+            if (speedStep != SpeedSmoke::CheckSleep &&
+                activityManager.requestUpdateAndWait() != RequestUpdateResult::Rendered)
+              fail("Dashboard did not render the reading speed fixture");
+            if (speedStep == SpeedSmoke::OpenStatsFromHome) {
+              captureStatusBarScreen("dashboard-estimated-reading-speed");
+              speedStep = SpeedSmoke::CheckHomeStats;
+              EpubReaderCompletionSmokeTest::openHomeReadingStats();
+              break;
+            }
+            if (speedStep == SpeedSmoke::VerifyPersistence) {
+              speedStep = SpeedSmoke::ReadAgain;
+              activityManager.goToReader(bookPath, true);
+              break;
+            }
+            LOG_INF("SMOKE", "Simulator smoke test passed: cumulative EPUB reading speed after sleep (%lu WPM)",
+                    static_cast<unsigned long>(expected));
+            std::_Exit(0);
+          }
+          break;
+        }
         if (std::getenv("CROSSINK_SIMULATOR_SMOKE_NEXT_CHAPTER_PREFETCH")) {
           if (!activityManager.isCurrentActivityNamed("EpubReader")) fail("Chapter prefetch test requires EPUB reader");
           const auto result = EpubReaderCompletionSmokeTest::nextChapterPrefetch(
