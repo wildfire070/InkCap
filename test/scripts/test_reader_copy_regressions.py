@@ -14,7 +14,7 @@ def function(path, signature):
 
 
 reader = (ROOT / 'src/activities/reader/EpubReaderActivity.cpp').read_text()
-start = reader.index('  bool progressLoaded = false;', reader.index('void EpubReaderActivity::onEnter()'))
+start = reader.index('  uint16_t restartPageBuildSpine = UINT16_MAX;', reader.index('void EpubReaderActivity::onEnter()'))
 end = reader.index('\n  if (resumePageBuildAfterRestart)', start)
 parts = [function('src/network/WebDAVHandler.cpp', 'void WebDAVHandler::handleCopy('),
          function('lib/Epub/Epub.cpp', 'int Epub::resolveHrefToSpineIndex('),

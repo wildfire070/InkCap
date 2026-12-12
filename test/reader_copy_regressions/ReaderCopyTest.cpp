@@ -145,6 +145,7 @@ struct Epub {
     ++guideReads;
     return guide;
   }
+  std::string getPath() const { return "/book.epub"; }
 };
 namespace EpubReaderUtils {
 struct Progress {
@@ -169,12 +170,13 @@ struct AppState {
   uint8_t pendingBookFusionSyncRetryCount = 0;
   void saveToFile() {}
 } APP_STATE;
+bool consumeSilentRestartReaderPageBuild(const std::string&, uint16_t&, uint16_t&, bool&) { return false; }
 struct Reader {
   std::unique_ptr<Epub> epub = std::make_unique<Epub>();
   int currentSpineIndex = 0, nextPageNumber = 0, cachedSpineIndex = -1;
   float pendingSpineProgress = -1;
   uint16_t pendingParagraphIndex = UINT16_MAX, pendingClippingIndex = UINT16_MAX;
-  bool pendingPercentJump = false, pendingRelayoutReposition = false;
+  bool pendingPercentJump = false, pendingRelayoutReposition = false, pendingSavedPositionResume = false;
   int cachedChapterPageNumber = -1, cachedChapterTotalPageCount = -1;
   unsigned cachedVisibleTextOffset = 0;
   // This branch's own BookFusion sync-jump fields: not part of upstream's own
