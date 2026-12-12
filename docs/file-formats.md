@@ -1072,7 +1072,7 @@ identity used by stats uploads: `crossink-` followed by the twelve lowercase hex
 MAC digits. Only the current reader's paths are read, updated, reset, or uploaded:
 
 - `/.crosspoint/global_stats_<reader>.bin` (and `.bak`/`.tmp`).
-- Per-book `stats_v8_<reader>.bin`, older versioned variants, and
+- Per-book `stats_v10_<reader>.bin`, older versioned variants, and
   `stats_<reader>.bin` inside the book cache directory.
 - `/.crosspoint/daily_reading_<reader>/` for daily counters.
 - `/.crosspoint/reading_sessions_<reader>/` for the session outbox.
@@ -1106,10 +1106,10 @@ require an updated Sync server.
 
 ## Reading-stat save slots
 
-Local `global_stats.bin` (version 4) and per-book `stats_v8.bin` use the same alternating
-primary/`.bak` policy. Their payloads are 175 and 95 bytes,
+Local `global_stats.bin` (version 4) and per-book `stats_v10.bin` use the same alternating
+primary/`.bak` policy. Their payloads are 175 and 105 bytes,
 respectively; each slot appends a 4-byte sequence and a 4-byte IEEE CRC-32 of
-the payload plus sequence. Thus stored records are 183 and 103 bytes. Readers
+the payload plus sequence. Thus stored records are 183 and 107 bytes. Readers
 validate the entire record before choosing its sequence. The first migration
 preserves the legacy primary. Previous per-book versions and recoverable
 legacy `.tmp` files are still accepted by the migration loader.
@@ -1155,6 +1155,26 @@ in total. Upload buffers remain fixed at 1536 bytes, with a 33-byte stack buffer
 for hex serialization and no new device heap allocation for identities.
 The optional nearby-sharing activity also grows by 144 bytes (eight queued
 snapshots and its local export); its existing activity allocation gate is unchanged.
+
+## `stats_v10.bin`
+
+Version 10 keeps the v8 fields through offset 94. It replaces v9's rounded
+estimate with matched EPUB sample totals: words at offsets 95–98, active seconds
+at offsets 99–102 (both `uint32_t` LE), and qualifying page count at offsets
+103–104 (`uint16_t` LE, capped at 3). The payload is 105 bytes. Estimated WPM
+appears after at least three qualifying pages and 300 sampled words. These
+counters are local and use the existing saves; they are not synced.
+
+Older versions retain their existing stats and counter identity, but start
+with no WPM samples: an old rounded estimate has no word/time totals to merge.
+
+## `stats_v9.bin`
+
+Version 9 appends the last valid EPUB estimate in words per minute (4-byte
+little-endian unsigned integer at offsets 95–98, 99 bytes total). Zero means
+unavailable. The estimate uses the existing local stats save slots and is
+not uploaded. Earlier snapshots load with an unavailable estimate and keep
+their reading totals and counter identity.
 
 ## `stats_v8.bin`
 
@@ -1237,6 +1257,10 @@ includes those paths and thumbnail availability, invalidating old snapshots.
 Images regenerate as needed; this does not change book paths, bookmarks,
 clippings, progress or statistics. The PXC byte layout itself is unchanged.
 
+Cover Grid uses separate `_grid_v1.bmp` thumbnails at the exact size of each
+cover slot. The converter resizes before dithering. Older Home thumbnails
+remain available to their original themes; Cover Grid regenerates as needed.
+
 ## SD bitmap content-size identity
 
 SD `.cpfont` families with optional EPUB sizes include content-layout revision `1`
@@ -1274,10 +1298,17 @@ A missing or mismatched record falls back to individual chapter cache checks.
 
 ## `section.bin`
 
-### Version 127 (current development)
+### Version 129 (current development)
+
+Closing punctuation stays attached to an explicit hyphen or em dash, including
+across inline formatting and in Focus Reading. Complete sections use version
+129 and suspended sections use `0x84` so cached pages rebuild automatically.
+The binary layout is unchanged.
+
+### Version 128
 
 EPUB layout accounts for positive kerning within words using SD-card fonts.
-Complete sections use version 127 and suspended sections use `0x82` so
+Complete sections use version 128 and suspended sections use `0x83` so
 previously laid-out pages rebuild automatically. The binary payload is unchanged.
 
 ### Version 126
@@ -2557,10 +2588,13 @@ decoded content and are usable by the reader only after its book-open access che
 
 ## Optional battery diagnostic log (CSV v3)
 
-`/battery_log.csv` is enabled only with `CROSSINK_BATTERY_DIAG_LOG=1` and appends
-one row on wake and sleep. Picco also appends a `charge_complete` row when a
-USB poll first observes charger completion during a boot. It checks once a minute
-while awake and every 30 seconds on the USB sleep screen. A confirmed return to
+Turn on **Settings > System > Advanced > Battery Logging** to append one row
+on wake and sleep to `battery_log.csv` at the root of the SD card. It is off by
+default. Turning it off stops new samples and keeps the existing file.
+Picco also appends a `charge_complete` row when a USB poll first observes charger
+completion. It checks once a minute while awake and every 30 seconds when entering
+USB sleep from an awake session. Cable-only boots that return straight to sleep
+don't load the setting or record a sample. A confirmed return to
 charging or a disconnect allows a later completion to be logged again. On the
 sleep screen, this row’s `display_soc` is the last percentage the overlay
 successfully painted. While awake it comes from the status bar in the last
@@ -2657,6 +2691,11 @@ publication; partial marker writes cannot authorize reuse. Existing layouts rema
 unchanged during unchanged terminal reuse or a retry that is still transiently
 partial. Source/version invalidation rebuilds CSS and refreshes layouts under the
 existing invalid-cache policy. Progress files are unaffected.
+
+### CSS rules cache revision 27
+
+A byte after text decoration stores the CSS text transformation. Older CSS and
+complete or suspended layout caches rebuild; reading progress records are unchanged.
 
 ### CSS rules cache revision 26
 

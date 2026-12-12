@@ -10,6 +10,9 @@
 #include "GlobalReadingStats.h"
 
 class BookStatsActivity final : public Activity {
+#ifdef SIMULATOR
+  friend struct EpubReaderCompletionSmokeTest;
+#endif
   enum class Page : uint8_t { PerBook, ThisDevice, AllDevices, EditDates };
 
   std::string bookTitle;
@@ -25,6 +28,7 @@ class BookStatsActivity final : public Activity {
   float progressPercent = -1.0f;
   bool hasEstimatedTimeLeft = false;
   uint32_t estimatedTimeLeftSeconds = 0;
+  uint32_t estimatedReadingSpeed = 0;
   GfxRenderer::Orientation previousOrientation = GfxRenderer::Orientation::Portrait;
   Page page = Page::PerBook;
   int selectedEditField = 0;
