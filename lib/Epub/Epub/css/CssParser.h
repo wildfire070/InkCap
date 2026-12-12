@@ -83,7 +83,10 @@ class CssParser {
   // border-suppression hr fallback) landed at upstream's still-current 23 -- bumped past both.
   // 27: upstream's own further bump to 26 ("size EPUB covers and chapter artwork correctly")
   // landed independently of InkCap's 25 above; bumped past both again.
-  static constexpr uint8_t CSS_CACHE_VERSION = 27;
+  // 28: upstream's own further bump to 27 (style.textTransform, "honor EPUB text case and fill
+  // missing publisher glyphs") landed independently of InkCap's own 27 above -- a second,
+  // unrelated format both lineages happened to number the same; bumped past both again.
+  static constexpr uint8_t CSS_CACHE_VERSION = 28;
 
   // Source text is streamed, never loaded as one allocation. PSRAM readers
   // can admit larger publisher stylesheets; rule-count and internal-heap

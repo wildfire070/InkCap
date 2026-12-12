@@ -239,11 +239,10 @@ class Dictionary {
     LookupAccelerator acceleratorKind = LookupAccelerator::None;
   };
 
-  static DictLocation resolveExactAltForm(const std::string& word, const std::string& folderPath,
+  static DictLocation resolveExactAltForm(const char* word, const std::string& folderPath,
                                           const DictLookupCallbacks& cbs);
   static std::vector<DictLocation> resolveExactAltFormAll(const std::string& word, const std::string& folderPath);
-  static DictLocation locateExactInSession(LookupSession& session, const std::string& word,
-                                           const DictLookupCallbacks& cbs);
+  static DictLocation locateExactInSession(LookupSession& session, const char* word, const DictLookupCallbacks& cbs);
 
   static bool openLookupSession(LookupSession& session, const std::string& folderPath);
   static void closeLookupSession(LookupSession& session);
@@ -252,7 +251,7 @@ class Dictionary {
   // Shared by locateExactInSession and locateAllInSession: resolves the
   // [startByte, endByte) scan bounds for word in session via whichever
   // accelerator the session has open, degrading it on a broken accelerator.
-  static void resolveSessionBounds(LookupSession& session, const std::string& word, uint32_t* startByte,
+  static void resolveSessionBounds(LookupSession& session, const char* word, uint32_t* startByte,
                                    uint32_t* endByte);
 
   // Like locateInSession, but collects every adjacent case-insensitive match

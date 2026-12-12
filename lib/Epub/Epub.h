@@ -238,8 +238,7 @@ class Epub {
   // Called with two distinct, missing carousel sizes. False requests the single-size fallback.
   bool tryGenerateJpegThumbPair(int width, int height, int secondWidth, int secondHeight, const GfxRenderer& renderer,
                                 int readerFontId) const;
-  bool generateThumbBmpFromSource(int height, const GfxRenderer* renderer = nullptr, int readerFontId = 0);
-  bool generateThumbBmpFromSource(int width, int height, const GfxRenderer* renderer = nullptr, int readerFontId = 0);
+  bool generateCoverGridThumbnail(int width, int height, const GfxRenderer* renderer, int readerFontId);
   // Writes a thumbnail that can either crop-to-fill or contain unusual cover
   // ratios, depending on the source image dimensions.
   bool generateAdaptiveThumbBmp(int width, int height, const GfxRenderer* renderer = nullptr,
@@ -273,6 +272,7 @@ class Epub {
   // Transient image source, PSRAM only; an empty result uses the SD fallback.
   HeapByteBuffer readItemToPsram(const std::string& itemHref, size_t& size) const;
   bool getItemSize(const std::string& itemHref, size_t* size) const;
+  bool beginStagedChapter(const std::string& itemHref, ZipFileStreamReader& stream) const;
   struct ItemIdentity {
     uint32_t crc32 = 0;
     uint32_t compressedSize = 0;
@@ -352,7 +352,8 @@ class Epub {
   std::string getCachedCoverImagePath(const std::string& coverImageHref) const;
   bool ensureCachedCoverImage(const std::string& coverImageHref, std::string& outPath) const;
   bool generateThumbBmpInternal(int width, int height, bool adaptiveContain, const GfxRenderer* renderer,
-                                int readerFontId, const std::string* coverHrefOverride = nullptr) const;
+                                int readerFontId, const std::string* coverHrefOverride = nullptr,
+                                MonoDither monoDither = MonoDither::Atkinson) const;
   // Path of a cover image file that may sit beside the book on the SD card
   // ("/Libby/Title.epub" -> "/Libby/Title.jpg"), for `ext` including the dot.
   std::string sidecarCoverPath(const char* ext) const;
@@ -365,5 +366,6 @@ class Epub {
   // book. Tried only after the embedded cover has failed or is absent, so a
   // book that already has usable artwork of its own keeps using that.
   bool generateThumbBmpFromSidecar(int width, int height, bool adaptiveContain, const std::string& thumbPath,
-                                   const GfxRenderer* renderer, int readerFontId) const;
+                                   const GfxRenderer* renderer, int readerFontId,
+                                   MonoDither monoDither = MonoDither::Atkinson) const;
 };

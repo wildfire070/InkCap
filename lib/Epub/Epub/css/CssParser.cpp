@@ -92,10 +92,12 @@ constexpr size_t CSS_LENGTH_BYTES = sizeof(float) + sizeof(uint8_t);
 // coexist (see Page.h) rather than one replacing the other.
 // +1 byte: style.cssFloat (float: left/right on a figleft/figright image wrapper -- see CssStyle.h).
 // +1 byte: style.backgroundImage (presence-only background-image support, upstream's addition).
-constexpr size_t CSS_FIXED_STYLE_BYTES = 5 * sizeof(uint8_t) + (CSS_LENGTH_FIELD_COUNT * CSS_LENGTH_BYTES) +
+// +1 byte: style.textTransform (upstream's addition, written between textDecoration and
+// fontVariantCaps -- see writeCssStylePayload/readCssStylePayload).
+constexpr size_t CSS_FIXED_STYLE_BYTES = 6 * sizeof(uint8_t) + (CSS_LENGTH_FIELD_COUNT * CSS_LENGTH_BYTES) +
                                          4 * sizeof(uint8_t) + 20 * sizeof(uint8_t) + sizeof(uint64_t) +
                                          4 * sizeof(uint8_t) + sizeof(float) + sizeof(uint32_t) + sizeof(uint8_t);
-static_assert(CSS_FIXED_STYLE_BYTES == 110,
+static_assert(CSS_FIXED_STYLE_BYTES == 111,
               "CssStyle cache payload changed; update read/writeCssStylePayload and bump CSS_CACHE_VERSION");
 
 // Check if character is CSS whitespace
@@ -876,6 +878,15 @@ void CssParser::parseDeclarationIntoStyle(std::string_view decl, CssStyle& style
   } else if (iequalsAscii(name, "font-weight")) {
     style.fontWeight = interpretFontWeight(value);
     style.defined.fontWeight = 1;
+  } else if (iequalsAscii(name, "text-transform")) {
+    if (iequalsAscii(value, "uppercase"))
+      style.textTransform = CssTextTransform::Uppercase;
+    else if (iequalsAscii(value, "lowercase"))
+      style.textTransform = CssTextTransform::Lowercase;
+    else if (iequalsAscii(value, "capitalize"))
+      style.textTransform = CssTextTransform::Capitalize;
+    else if (iequalsAscii(value, "none"))
+      style.textTransform = CssTextTransform::None;
   } else if (iequalsAscii(name, "font-variant") || iequalsAscii(name, "font-variant-caps")) {
     style.fontVariantCaps = interpretFontVariantCaps(value);
     style.defined.fontVariantCaps = 1;
@@ -1227,7 +1238,7 @@ bool CssParser::addPsramParsedRule(const std::string_view selector, const CssSty
 
 bool CssParser::processRuleBlockWithStyle(std::string_view selectorGroup, const CssStyle& style) {
   // Skip rules that don't define any supported properties to save RAM.
-  if (!style.defined.anySet()) {
+  if (!style.defined.anySet() && !style.hasTextTransform()) {
     return true;
   }
 
@@ -1674,6 +1685,7 @@ bool CssParser::writeCssStylePayload(FsFile& file, const CssStyle& style) {
   putByte(static_cast<uint8_t>(style.fontStyle));
   putByte(static_cast<uint8_t>(style.fontWeight));
   putByte(static_cast<uint8_t>(style.textDecoration));
+  putByte(static_cast<uint8_t>(style.textTransform));
   putByte(static_cast<uint8_t>(style.fontVariantCaps));
   putLength(style.textIndent);
   putLength(style.marginTop);
@@ -1785,6 +1797,9 @@ bool CssParser::readCssStylePayload(FsFile& file, CssStyle& style) {
   style.fontStyle = static_cast<CssFontStyle>(getByte());
   style.fontWeight = static_cast<CssFontWeight>(getByte());
   style.textDecoration = static_cast<CssTextDecoration>(getByte() & CSS_TEXT_DECORATION_MASK);
+  const uint8_t textTransformVal = getByte();
+  if (textTransformVal > static_cast<uint8_t>(CssTextTransform::Unset)) return false;
+  style.textTransform = static_cast<CssTextTransform>(textTransformVal);
   style.fontVariantCaps = static_cast<CssFontVariantCaps>(getByte());
   getLength(style.textIndent);
   getLength(style.marginTop);
