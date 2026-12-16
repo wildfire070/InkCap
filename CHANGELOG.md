@@ -1,5 +1,7 @@
 ## [Unreleased]
 
+## [v2.1.0] - 2026-12-14
+
 ### Added
 
 - Discover linked OpenSearch descriptions in OPDS catalogs and negotiate advertised Basic authentication without sending catalog credentials on the first request. Reuse a same-origin HTTPS connection during discovery when internal memory permits, then close it before browsing. OAuth and federated sign-in remain unsupported.
@@ -205,20 +207,20 @@
 - Preserve detail in pale EPUB artwork and use portrait dimensions consistently when optimizing images in the web uploader.
 - Show a Delete button when opening a clipping on button-only readers (#936).
 - Show the configured book or chapter time remaining beside book progress in the reader drawer and button menu.
-- Support ten new Indic scripts when you using a compatible font. (CrossPoint #3787).
+- Support ten new Indic scripts with a compatible font (CrossPoint #3787).
 - Show a Delete button when viewing a clipping (#936).
 - Add an optional Dutch hyphenation pack for EPUBs (#970).
 - Add optional Sync on Sleep for EPUB progress, plus bookmarks, clippings, reading sessions, and device-wide reading time on compatible servers (CrossPoint #4531).
 - Download more EPUB hyphenation packs over Wi-Fi and install compatible community packs from an SD card.
 - Record and sync start and end book progress for EPUB and XTC reading sessions (#941).
-- Prepare EPUBs while plugged in and asleep, starting with the current or last-opened EPUB and then the selected folder and its subfolders. Unplugging keeps the pages already prepared. Choose **Prepare Books While Charging** in System settings.
+- Prepare unfinished EPUBs while plugged in and asleep, starting with the current or most recent unfinished EPUB and then the selected folder and its subfolders. Unplugging keeps the pages already prepared. Choose **Prepare Books While Charging** in System settings.
 - On touch devices, press and hold a book cover on Home to open its book menu in any theme.
 - Schedule Dark Mode to turn on and off automatically. Manual changes last until the next scheduled time (idea by irrg in CrossPoint #4317).
-- Add new option to save a book's font and layout options as the global default.
+- Save an EPUB’s font and layout settings as the global reader defaults.
 - Show the installed version in the on-device Plugins list when the plugin provides one (CrossPoint #4597).
-
 - Turn on **Battery Logging** in System > Advanced to save wake and sleep battery readings to the SD card.
 - Show estimated EPUB reading speed on Dashboard Home and in per-book Reading Stats. The estimate builds across reading sessions and is saved with the book.
+- Add optional **Session WPM** and **Book WPM** items to either EPUB reader status bar. See your current session pace or your estimate across all reading sessions for that book. Both show `-- WPM` until there’s enough reading data.
 
 ### Changed
 
@@ -232,6 +234,8 @@
 - Use FreeType auto-hinting for built-in bitmap reading fonts on X3 and X4 and for newly generated SD font packs.
 - Default to Book's Style paragraph alignment with Extra Paragraph Spacing off on fresh setups. Saved reader settings are unchanged.
 - Open the installed Plugins list with one SD-card scan instead of two (CrossPoint #4651).
+- Clarify which sleep settings apply when the reader goes to sleep automatically (CrossPoint #4802).
+- Polish Azerbaijani, Hebrew, and Ukrainian interface translations (CrossPoint #4810).
 
 ### Fixed
 
@@ -297,6 +301,19 @@
 - Find more dictionary entries for capitalized words in Greek, Cyrillic, and accented Latin text (CrossPoint #4724).
 - Keep closing punctuation with the preceding dash when wrapping EPUB text, including in Focus Reading (CrossPoint #4732).
 - Resume EPUBs at the synced reading position from newer KOReader and Kobalt builds (CrossPoint #4688).
+- Let local bookmark deletions make room for incoming bookmarks when sync reaches its limit.
+- Show and toggle synced bookmarks at the end of an EPUB chapter on its last page.
+- Correct dotted İ and Greek final sigma in EPUB text styled as lowercase.
+- Keep chapter ornaments within their EPUB container, preserve drop caps after floated images, and make linked images tappable across line breaks.
+- Render wide JPEG chapter decorations when they fit the page at a reduced size.
+- Show the exact EPUB chapter page count after all parts of an Inky-split chapter finish indexing in the background on devices with PSRAM.
+- Resume EPUBs from CrossPoint’s newer cache folders when switching to CrossInk, without replacing an existing CrossInk reading position.
+- Space justified EPUB text evenly around German quotation marks without stretching nonbreaking spaces (#1015).
+- Use less memory when looking up saved EPUB progress for sleep screens (adapted from CrossPoint #4634).
+- Reduce screen flashing during OPDS downloads on UC8279 X4 displays (CrossPoint #4799).
+- Avoid duplicate bookmarks on first sync and show updated bookmark excerpts from the server.
+- Keep menu interruptions from inflating session and saved EPUB reading speed.
+- Refresh the automatic finish date when you finish a book again, while keeping dates you set yourself.
 
 ## [v2.0.0] - 2026-11-24
 

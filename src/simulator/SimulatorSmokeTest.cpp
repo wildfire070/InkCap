@@ -162,7 +162,7 @@ extern CrossPointSettings::SHORT_PWRBTN getPowerButtonAction();
 struct EpubReaderCompletionSmokeTest {
   static std::optional<uint32_t> statusAnchor;
 
-  static bool readingSpeed(uint32_t& expected) {
+  static bool readingSpeed(uint32_t& expected, void (*capture)(const char*)) {
     static int step = 0;
     static int lastPage = -1;
     static int lastSpine = -1;
@@ -182,14 +182,24 @@ struct EpubReaderCompletionSmokeTest {
     lastPage = reader->lastPresentedPage;
     lastSpine = reader->lastPresentedSpine;
     if (!reader->statsTrackingActive || reader->readingSpeedPageWords.words < 20) std::_Exit(1);
-    if (step < 4 || words < BookReadingSpeed::minimumWords || step < 7) {
-      if (reader->stats.readingSpeed.wordsPerMinute() != 0) std::_Exit(1);
+    if (step == 0) capture("session-wpm-warming-up");
+    if (words < BookReadingSpeed::minimumWords || step < 8) {
+      if (reader->stats.readingSpeed.wordsPerMinute() != 0 || reader->sessionReadingSpeed.wordsPerMinute() != 0)
+        std::_Exit(1);
       uint32_t elapsed = 16;
       const char* input = step == 1 ? "auto" : "button";
       if (step == 2) elapsed = 1;
       if (step == 3) elapsed = SETTINGS.getReadingIdleTimeThresholdSeconds() + 2;
-      if (step >= 4) {
-        elapsed = step == 4 ? 40 : 20;
+      if (step == 4) {
+        // Only the last two seconds of this page are timed after closing the menu.
+        reader->pageShownAtMs = millis() - 28000UL;
+        reader->pauseReadingPaceTimer("reader_menu");
+        reader->resumeReadingPaceTimer("reader_menu_return");
+        elapsed = 2;
+      }
+      if (step == 5 && (reader->stats.readingSpeed.words || reader->sessionReadingSpeed.words)) std::_Exit(1);
+      if (step >= 5) {
+        elapsed = step == 5 ? 40 : 20;
         words += reader->readingSpeedPageWords.words;
         seconds += elapsed;
       }
@@ -200,7 +210,10 @@ struct EpubReaderCompletionSmokeTest {
       return false;
     }
     expected = (words * 60U + seconds / 2U) / seconds;
-    if (!expected || reader->stats.readingSpeed.wordsPerMinute() != expected) std::_Exit(1);
+    if (!expected || reader->stats.readingSpeed.wordsPerMinute() != expected ||
+        reader->sessionReadingSpeed.wordsPerMinute() != expected)
+      std::_Exit(1);
+    capture("session-wpm-current");
     lock.unlock();
     reader->onReaderMenuConfirm(EpubReaderMenuAction::READING_STATS);
     return false;
@@ -220,9 +233,10 @@ struct EpubReaderCompletionSmokeTest {
     lastPage = reader->lastPresentedPage;
     lastSpine = reader->lastPresentedSpine;
     const auto& speed = reader->stats.readingSpeed;
-    if (turns == 0 && speed.wordsPerMinute() != expected) std::_Exit(1);
+    if (reader->sessionReadingSpeed.wordsPerMinute() != 0) std::_Exit(1);
+    if (turns == 0 && (speed.wordsPerMinute() != expected || reader->sessionReadingSpeed.samples != 0)) std::_Exit(1);
     if (turns == 2) {
-      if (speed.words != words || speed.seconds != seconds) std::_Exit(1);
+      if (speed.words != words || speed.seconds != seconds || reader->sessionReadingSpeed.samples != 1) std::_Exit(1);
       expected = (words * 60U + seconds / 2U) / seconds;
       if (speed.wordsPerMinute() != expected) std::_Exit(1);
       if (std::getenv("CROSSINK_SIMULATOR_SMOKE_RESET_READING_SPEED")) {
@@ -235,11 +249,12 @@ struct EpubReaderCompletionSmokeTest {
         lock.unlock();
         reader->onReaderMenuConfirm(EpubReaderMenuAction::RESET_READING_PACE);
         const auto saved = BookReadingStats::load(reader->epub->getCachePath());
-        if (speed.samples || speed.words || speed.seconds || saved.readingSpeed.samples || saved.readingSpeed.words ||
-            saved.readingSpeed.seconds || !reader->readingSpeedWarmupPending ||
-            reader->stats.totalReadingSeconds != readingSeconds || saved.totalReadingSeconds != readingSeconds ||
-            reader->stats.totalPagesTurned != pagesTurned || saved.totalPagesTurned != pagesTurned ||
-            reader->currentSpineIndex != currentSpine || reader->section->currentPage != currentPage)
+        if (reader->sessionReadingSpeed.samples || speed.samples || speed.words || speed.seconds ||
+            saved.readingSpeed.samples || saved.readingSpeed.words || saved.readingSpeed.seconds ||
+            !reader->readingSpeedWarmupPending || reader->stats.totalReadingSeconds != readingSeconds ||
+            saved.totalReadingSeconds != readingSeconds || reader->stats.totalPagesTurned != pagesTurned ||
+            saved.totalPagesTurned != pagesTurned || reader->currentSpineIndex != currentSpine ||
+            reader->section->currentPage != currentPage)
           std::_Exit(1);
         LOG_INF("SMOKE", "Reset Reading Pace cleared saved WPM without clearing book stats or progress");
         expected = 0;
@@ -1597,7 +1612,9 @@ struct StatusBarFeatureSmokeTest {
       return hash;
     };
     const int chapterIndex = halClock.isAvailable() ? 8 : 6;
-    const int emptyIndex = chapterIndex + 3;
+    const int sessionWpmIndex = chapterIndex + 3;
+    const int bookWpmIndex = sessionWpmIndex + 1;
+    const int emptyIndex = bookWpmIndex + 1;
     for (const auto position : {ReaderStatusBarPosition::Top, ReaderStatusBarPosition::Bottom}) {
       auto config = ReaderStatusBarConfig{};
       config.slots[0] = ReaderStatusBarItem::BookProgressPercentage;
@@ -1619,20 +1636,71 @@ struct StatusBarFeatureSmokeTest {
       editor.render(std::move(lock));
       capture(stem);
       if (SETTINGS.readerStatusBar(position).slots[0] != ReaderStatusBarItem::ChapterProgressPercentage) return false;
-      if (!open(editor) || !choose(editor, mappedInputManager.hasTouchHardware() ? emptyIndex : 3, lock)) return false;
+      if (!open(editor) || !choose(editor, mappedInputManager.hasTouchHardware() ? emptyIndex : 5, lock)) return false;
       if (SETTINGS.readerStatusBar(position).slots[0] != ReaderStatusBarItem::Empty) return false;
       editor.render(std::move(lock));
       editor.render(std::move(lock));
       if (!open(editor) ||
           !choose(editor, mappedInputManager.hasTouchHardware() ? chapterIndex : chapterIndex + 1, lock))
         return false;
-      editor.onExit();
-      if (!SETTINGS.loadFromFile() ||
-          SETTINGS.readerStatusBar(position).slots[0] != ReaderStatusBarItem::ChapterProgressPercentage)
+      if (!open(editor) ||
+          std::strcmp(editor.optionPopup.simulatorOptionLabel(sessionWpmIndex), tr(STR_STATUS_BAR_SESSION_WPM)) ||
+          !choose(editor, mappedInputManager.hasTouchHardware() ? sessionWpmIndex : 3, lock))
         return false;
+      editor.render(std::move(lock));
+      capture(std::string(stem) + "-session-wpm");
+      editor.onExit();
+      if (!SETTINGS.loadFromFile() || SETTINGS.readerStatusBar(position).slots[0] != ReaderStatusBarItem::SessionWpm)
+        return false;
+      // A tracked session starts with a placeholder and then draws the numeric pace.
+      // Readers without a session must still leave the item blank.
+      ReaderStatusBarContent pace;
+      auto titleReference = SETTINGS.readerStatusBar(position);
+      titleReference.slots[0] = ReaderStatusBarItem::TitleBook;
+      const auto drawPace = [&](const ReaderStatusBarConfig* overrideConfig = nullptr) {
+        renderer.clearScreen();
+        GUI.drawReaderStatusBar(renderer, position, pace, overrideConfig);
+        return framebufferHash();
+      };
+      const auto noSessionHash = drawPace();
+      if (noSessionHash != drawPace(&titleReference)) return false;
+      pace.sessionWpm = 0;
+      const auto pendingHash = drawPace();
+      pace.bookTitle = tr(STR_STATUS_BAR_WPM_PENDING);
+      if (pendingHash == noSessionHash || pendingHash != drawPace(&titleReference)) return false;
+      pace.sessionWpm = 245;
+      const auto numericHash = drawPace();
+      char numericPace[24];
+      snprintf(numericPace, sizeof(numericPace), tr(STR_STATUS_BAR_WPM_FORMAT), 245UL);
+      pace.bookTitle = numericPace;
+      if (numericHash == pendingHash || numericHash != drawPace(&titleReference)) return false;
+      editor.onEnter();
+      editor.selectedIndex = position == ReaderStatusBarPosition::Top ? 0 : 1;
+      editor.handleSelection();
+      editor.render(std::move(lock));
+      if (!open(editor) ||
+          std::strcmp(editor.optionPopup.simulatorOptionLabel(bookWpmIndex), tr(STR_STATUS_BAR_BOOK_WPM)) ||
+          !choose(editor, mappedInputManager.hasTouchHardware() ? bookWpmIndex : 1, lock))
+        return false;
+      editor.render(std::move(lock));
+      capture(std::string(stem) + "-book-wpm");
+      editor.onExit();
+      if (!SETTINGS.loadFromFile() || SETTINGS.readerStatusBar(position).slots[0] != ReaderStatusBarItem::BookWpm)
+        return false;
+      // Book WPM must read its own value even when session WPM is available.
+      pace.bookTitle = nullptr;
+      if (drawPace() != drawPace(&titleReference)) return false;
+      pace.bookWpm = 0;
+      pace.bookTitle = tr(STR_STATUS_BAR_WPM_PENDING);
+      if (drawPace() != drawPace(&titleReference)) return false;
+      pace.bookWpm = 220;
+      snprintf(numericPace, sizeof(numericPace), tr(STR_STATUS_BAR_WPM_FORMAT), 220UL);
+      pace.bookTitle = numericPace;
+      if (drawPace() != drawPace(&titleReference)) return false;
       // Compare actual glyph pixels against the existing book-percentage formatter.
       // Different book/chapter values catch accidentally rendering the book value.
       config = SETTINGS.readerStatusBar(position);
+      config.slots[0] = ReaderStatusBarItem::ChapterProgressPercentage;
       ReaderStatusBarContent content;
       content.bookProgress = 75.12f;
       content.chapterProgress = 35.25f;
@@ -5294,6 +5362,51 @@ class SimulatorSmokeTest {
     const auto priorityChapter = priorityBook.getCachePath() + "/layout/0/0.bin";
     if (!Storage.exists(priorityChapter.c_str())) fail("Charging session skipped the open EPUB outside the folder");
     const auto priorityStamp = std::filesystem::last_write_time("fs_" + priorityChapter);
+    if (APP_STATE.openEpubPath != priority) fail("Charging session changed the current book");
+
+    // An open book and a book found by the folder walker can both have a
+    // saved finish flag even if they've never had a layout prepared.
+    const std::string finishedPriority = "/finished-open.epub";
+    const std::string finishedRecent = "/finished-recent.epub";
+    const std::string fallbackPriority = "/unfinished-recent.epub";
+    const std::string finishedInFolder = leaf + "/Finished.epub";
+    const auto saveCompletion = [&](const std::string& bookPath, bool isCompleted, bool legacy = false) {
+      const auto cachePath = legacy ? "/.crosspoint/epub_" + std::to_string(Epub::legacyCachePathHash(bookPath))
+                                    : Epub::cachePathForFilePath(bookPath, "/.crosspoint");
+      BookReadingStats stats{};
+      stats.isCompleted = isCompleted;
+      if (!Storage.ensureDirectoryExists(cachePath.c_str()) || !stats.save(cachePath))
+        fail("Could not seed completion for %s", bookPath.c_str());
+      return cachePath;
+    };
+    for (const auto& extra : {finishedPriority, finishedRecent, fallbackPriority, finishedInFolder})
+      std::filesystem::copy_file("fs_" + path, "fs_" + extra);
+    const auto finishedPriorityCache = saveCompletion(finishedPriority, true);
+    const auto finishedRecentCache = saveCompletion(finishedRecent, true);
+    const auto finishedFolderCache = saveCompletion(finishedInFolder, true, true);
+    RECENT_BOOKS.addOrUpdateBook(fallbackPriority, "Unfinished recent", "", "");
+    RECENT_BOOKS.addOrUpdateBook(finishedRecent, "Finished recent", "", "");
+    APP_STATE.openEpubPath = finishedPriority;
+    chargeWhileAsleep(SleepTrigger::CableBoot);
+    const auto fallbackChapter = Epub::cachePathForFilePath(fallbackPriority, "/.crosspoint") + "/layout/0/0.bin";
+    if (!Storage.exists(fallbackChapter.c_str())) fail("Charging did not prioritize an unfinished recent EPUB");
+    for (const auto& skippedCache : {finishedPriorityCache, finishedRecentCache, finishedFolderCache}) {
+      if (!BookReadingStats::peekCompleted(skippedCache) || Storage.exists((skippedCache + "/layout").c_str()) ||
+          Storage.exists((skippedCache + "/charging-source-v1").c_str()))
+        fail("Charging modified a finished EPUB's cache: %s", skippedCache.c_str());
+    }
+    const auto finishedStableCache = Epub::cachePathForFilePath(finishedInFolder, "/.crosspoint");
+    if (Storage.exists(finishedStableCache.c_str())) fail("Charging migrated a finished EPUB's legacy cache");
+    if (APP_STATE.openEpubPath != finishedPriority) fail("Charging changed the current book when it was finished");
+
+    // Marking a book unfinished makes it eligible again, including under the selected folder.
+    saveCompletion(finishedInFolder, false, true);
+    chargeWhileAsleep(SleepTrigger::CableBoot);
+    if (!Storage.exists((finishedStableCache + "/layout/0/0.bin").c_str()))
+      fail("Charging skipped a book marked unfinished again");
+    RECENT_BOOKS.removeByPath(finishedRecent);
+    RECENT_BOOKS.removeByPath(fallbackPriority);
+
     for (const auto& expected : expectedBooks) {
       Epub prepared(expected, "/.crosspoint");
       if (!prepared.load(false, true, Epub::XLocationLoadMode::Skip) || prepared.getSpineItemsCount() < 1)
@@ -5315,12 +5428,11 @@ class SimulatorSmokeTest {
       if (result == FolderBookIterator::Result::Error) fail("Skip traversal rejected the depth limit");
       if (result == FolderBookIterator::Result::Book) ++visited;
     }
-    if (visited != expectedBooks.size()) fail("Skip traversal lost valid siblings or visited an excluded book");
+    if (visited != expectedBooks.size() + 1) fail("Skip traversal lost valid siblings or visited an excluded book");
     for (const auto& excluded : {hidden, deep}) {
       const Epub skipped(excluded, "/.crosspoint");
       if (Storage.exists(skipped.getCachePath().c_str())) fail("Charging session scanned %s", excluded.c_str());
     }
-    if (APP_STATE.openEpubPath != priority) fail("Charging session changed the current book");
     APP_STATE.openEpubPath = previousBook;
     const std::string first = cache + "/layout/0/0.bin";
     const auto stamp = std::filesystem::last_write_time("fs_" + first);
@@ -7592,8 +7704,26 @@ class SimulatorSmokeTest {
 
   void verifyCssToggle() {
     RenderLock lock;
-    Epub book(std::getenv("CROSSINK_SIMULATOR_SMOKE_BOOK"), "/.crosspoint/css-toggle-smoke");
-    if (!book.load(true, true, Epub::XLocationLoadMode::Skip))
+    const char* path = std::getenv("CROSSINK_SIMULATOR_SMOKE_BOOK");
+    constexpr char cache[] = "/.crosspoint/css-toggle-smoke";
+    float expectedProgress;
+    bool expectedLocations;
+    {
+      Epub baseline(path, cache);
+      if (!baseline.load(true, true)) fail("Could not load the cached progress baseline");
+      expectedProgress = baseline.calculateProgress(0, 0.5f);
+      expectedLocations = baseline.hasXLocations();
+    }
+    {
+      Epub progressBook(path, cache);
+      if (!progressBook.loadCachedProgressMetadata() || progressBook.getCssParser())
+        fail("Cached progress reader initialized CSS or could not load cached metadata");
+      if (progressBook.hasXLocations() != expectedLocations ||
+          progressBook.calculateProgress(0, 0.5f) != expectedProgress)
+        fail("Cached progress reader changed the saved percentage");
+    }
+    Epub book(path, cache);
+    if (!book.load(false, true, Epub::XLocationLoadMode::Skip))
       fail("Could not open CSS-toggle fixture with styles skipped");
     auto* css = book.getCssParser();
     if (!css || css->hasCache()) fail("CSS-toggle fixture unexpectedly had a CSS cache after skip-loading");
@@ -9789,7 +9919,7 @@ class SimulatorSmokeTest {
         if (std::strcmp(I18N.getCode(), "EN")) fail("Release notes smoke expects the English UI");
         if (!I18N.hasTranslation(StrId::STR_WHATS_NEW) || releaseNotesNeedLanguageUpdate() ||
             notes->simulatorUpdateOffered())
-          fail("English must offer Install Languages, not Update");
+          fail("English must not offer a language update");
         if (notes->simulatorPageCount() < 1) fail("What's New has no pages");
         if (notes->simulatorPageCount() > 1) {
           addTap(mappedInputManager.menuButton(MappedInputManager::Button::Down));
@@ -9840,6 +9970,8 @@ class SimulatorSmokeTest {
       }
       case 4:
         if (APP_STATE.releaseNotesSeen != 0) fail("Opening Release Notes from Settings changed the seen revision");
+        if (currentReleaseNotes().simulatorActionRect(0).width <= 0)
+          fail("Manually opened Release Notes must still offer Install Languages");
         captureStatusBarScreen("release-notes-from-settings");
         addTap(MappedInputManager::Button::Back);
         inputScript.push_back(render("Release Notes closed to Settings", 4));
@@ -9856,41 +9988,32 @@ class SimulatorSmokeTest {
         if (releaseNotesOfferLanguageUpdate("EN", "EN", 0)) fail("English must not offer Update");
         if (releaseNotesOfferLanguageUpdate("XX-CUSTOM", "EN", 0)) fail("Custom languages must not offer Update");
         activityManager.goHome();
-        queueStep("Home before What's New Install Languages", SmokeStep::Start, 4);
+        queueStep("Home before fresh What's New", SmokeStep::Start, 4);
         releaseNotesPhase = 6;
         break;
       case 6:
-        // FirstRun Install Languages: Settings > System > Device with the Download Languages popup, and the notes seen.
-        if (!activityManager.isCurrentActivityNamed("Home")) fail("Expected Home before What's New Install Languages");
+        if (!activityManager.isCurrentActivityNamed("Home")) fail("Expected Home before fresh What's New");
         saveReleaseNotesState(0, RELEASE_NOTES_REVISION);
-        openFirstRunReleaseNotes("What's New for Install Languages");
+        openFirstRunReleaseNotes("Fresh What's New without Install Languages");
         releaseNotesPhase = 7;
         break;
-      case 7:
-        if (currentReleaseNotes().simulatorUpdateOffered()) fail("English What's New must offer Install Languages");
+      case 7: {
+        const auto& notes = currentReleaseNotes();
+        if (notes.simulatorUpdateOffered() || notes.simulatorActionRect(1).width > 0 ||
+            (notes.simulatorActionRect(0).width > 0) != mappedInputManager.hasTouch())
+          fail("Fresh What's New must show only Later on touch and no on-screen button otherwise");
         addTap(MappedInputManager::Button::Confirm);
-        inputScript.push_back(render("What's New Install Languages", 6));
-        inputScript.push_back(assertActivity("Settings"));
+        inputScript.push_back(render("Fresh What's New dismissed", 6));
+        inputScript.push_back(assertActivity("Home"));
         releaseNotesPhase = 8;
         break;
-      case 8: {
-        auto* settings = dynamic_cast<SettingsActivity*>(activityManager.simulatorCurrentActivity());
-        if (!settings) fail("Install Languages did not open Settings");
-        if (settings->simulatorActiveSubmenu() != SettingAction::SystemDevice)
-          fail("Install Languages did not land in System > Device");
-        if (!settings->simulatorLanguageDownloadsOpen()) fail("Install Languages did not open Download Languages");
+      }
+      case 8:
         if (APP_STATE.releaseNotesSeen != RELEASE_NOTES_REVISION ||
             savedStateValue("releaseNotesSeen") != RELEASE_NOTES_REVISION)
-          fail("Install Languages did not save releaseNotesSeen");
-        {
-          RenderLock lock;
-          captureStatusBarScreen("release-notes-download-languages");
-        }
-        activityManager.goHome();
-        queueStep("Home before What's New Update", SmokeStep::Start, 4);
+          fail("Dismissing fresh What's New did not save releaseNotesSeen");
         releaseNotesPhase = 9;
         break;
-      }
       case 9:
         // Update: a saved German preference that is not active offers the one-click language download.
         if (!activityManager.isCurrentActivityNamed("Home")) fail("Expected Home before What's New Update");
@@ -9961,11 +10084,10 @@ class SimulatorSmokeTest {
         break;
       case 14: {
         const auto& notes = currentReleaseNotes();
-        if (notes.simulatorPageCount() < 2) fail("Touch swipe check needs a multi-page What's New");
         char captureName[48];
         std::snprintf(captureName, sizeof(captureName), "release-notes-touch-orientation-%d", releaseNotesPass);
         captureStatusBarScreen(captureName);
-        const Rect later = notes.simulatorActionRect(1);
+        const Rect later = notes.simulatorActionRect(0);
         if (later.width <= 0 || later.height <= 0) fail("What's New has no Later button");
         const int x = later.x + later.width / 2;
         const int y = later.y + later.height / 2;
@@ -9985,11 +10107,11 @@ class SimulatorSmokeTest {
       }
       case 15: {
         const auto& notes = currentReleaseNotes();
-        const int expectedPage = releaseNotesPass < 4 ? 0 : 1;
+        const int expectedPage = releaseNotesPass < 4 || notes.simulatorPageCount() < 2 ? 0 : 1;
         if (notes.simulatorPage() != expectedPage)
           fail("Later touch check expected page %d, got %d", expectedPage, notes.simulatorPage());
         if (APP_STATE.releaseNotesSeen != 0) fail("Swipe from Later marked What's New seen");
-        const Rect later = notes.simulatorActionRect(1);
+        const Rect later = notes.simulatorActionRect(0);
         const int x = later.x + later.width / 2;
         const int y = later.y + later.height / 2;
         inputScript = {touchDown(x, y), touchRelease(x, y), render("What's New Later tapped", 6),
@@ -10070,9 +10192,9 @@ class SimulatorSmokeTest {
         LOG_INF(
             "SMOKE",
             "Simulator smoke test passed: release notes shown once over Home, Close saves seen, Settings row "
-            "opens notes without changing seen, English offers Install Languages, saved inactive language offers "
+            "opens notes without changing seen, fresh English omits Install Languages, saved inactive language offers "
             "Update, "
-            "Install Languages opens Download Languages, Update reboots to the language download without marking seen"
+            "manual notes retain Install Languages, Update reboots to the language download without marking seen"
 #if CROSSINK_APP_CAP_TOUCH
             ", Later tap dismisses but a swipe from the buttons pages"
 #endif
@@ -10142,7 +10264,7 @@ class SimulatorSmokeTest {
         fail("What's New content escaped the hint-safe area (%d,%d %dx%d vs %d,%d %dx%d)", r.x, r.y, r.width, r.height,
              safe.x, safe.y, safe.width, safe.height);
     }
-    // Touch devices and, since the Install Languages button, button devices both draw an on-screen action.
+    // FirstRun without a language update only draws Later on touch devices.
     const Rect action = notes.simulatorActionRect(0);
     if (action.width <= 0 || action.x < safe.x || action.x + action.width > safe.x + safe.width ||
         action.y + action.height > safe.y + safe.height)
@@ -10973,6 +11095,8 @@ class SimulatorSmokeTest {
         if (std::getenv("CROSSINK_SIMULATOR_SMOKE_READING_SPEED")) {
           RenderLock lock;
           SETTINGS.trackReadingStats = 1;
+          SETTINGS.topReaderStatusBar.slots[ReaderStatusBarConfig::LEFT_FIRST] = ReaderStatusBarItem::SessionWpm;
+          SETTINGS.bottomReaderStatusBar.slots[ReaderStatusBarConfig::LEFT_FIRST] = ReaderStatusBarItem::BookWpm;
           SETTINGS.uiTheme = CrossPointSettings::DASHBOARD;
           UITheme::getInstance().reload();
           step = SmokeStep::Sleep;
@@ -12593,7 +12717,7 @@ class SimulatorSmokeTest {
           enum class SpeedSmoke { Read, OpenStatsFromHome, CheckHomeStats, VerifyPersistence, ReadAgain, CheckSleep };
           static auto speedStep = SpeedSmoke::Read;
           if (speedStep == SpeedSmoke::Read) {
-            if (EpubReaderCompletionSmokeTest::readingSpeed(expected)) {
+            if (EpubReaderCompletionSmokeTest::readingSpeed(expected, captureStatusBarScreen)) {
               captureStatusBarScreen("estimated-reading-speed");
               speedStep = SpeedSmoke::OpenStatsFromHome;
               activityManager.goHome();

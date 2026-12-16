@@ -105,8 +105,21 @@ namespace {
 // This sync (upstream v128-129: honor EPUB text case and fill missing publisher glyphs,
 // then keep closing punctuation attached to explicit hyphens and em dashes) retires
 // 127/0x82 and 128/0x83 below in turn.
-constexpr uint8_t kFullVersion = 129;
-constexpr uint8_t kPartialVersion = 0x84;
+//
+// This sync (upstream's v130-135): v130-132 are skipped outright -- those numbers were
+// formerly used as SECTION_FILE_PARTIAL_VERSION values (0x82-0x84) on an earlier release
+// and are retired from the complete-version range so a stale suspended-section stamp can
+// never be misread as a complete one; no real file ever carried them as a complete version,
+// so there is nothing to reject at those bytes. v133 (correct EPUB chapter-end bookmarks and
+// lowercase text) retires 129/0x84. v134 is likewise skipped (used transiently as
+// SECTION_FILE_PARTIAL_VERSION during ornament-fix testing, never a real complete version).
+// v135 (preserve EPUB chapter ornaments and drop caps) retires 133/0xA0.
+constexpr uint8_t kFullVersion = 135;
+constexpr uint8_t kPartialVersion = 0xA1;
+constexpr uint8_t kPreOrnamentFullVersion = 133;  // former-current, superseded by v135 (preserve EPUB
+constexpr uint8_t kPreOrnamentPartialVersion = 0xA0;  // chapter ornaments and drop caps)
+constexpr uint8_t kPreBookmarkCorrectionFullVersion = 129;  // former-current, superseded by v133 (correct
+constexpr uint8_t kPreBookmarkCorrectionPartialVersion = 0x84;  // EPUB chapter-end bookmarks and lowercase text)
 constexpr uint8_t kPreDashPunctuationFullVersion = 128;  // former-current, superseded by v129
 constexpr uint8_t kPreDashPunctuationPartialVersion = 0x83;  // (closing punctuation stays with the dash)
 constexpr uint8_t kPreTextCaseFullVersion = 127;  // former-current, superseded by v128 (EPUB text
@@ -1056,7 +1069,9 @@ TEST_F(SectionPersistenceTest, FailedAppendCursorRestoreAbandonsTempAndKeepsLast
 }
 
 TEST_F(SectionPersistenceTest, RejectsCachesFromPreviousLayoutRevisions) {
-  for (const uint8_t staleVersion : {kPreDashPunctuationFullVersion, kPreDashPunctuationPartialVersion,
+  for (const uint8_t staleVersion : {kPreOrnamentFullVersion, kPreOrnamentPartialVersion,
+                                     kPreBookmarkCorrectionFullVersion, kPreBookmarkCorrectionPartialVersion,
+                                     kPreDashPunctuationFullVersion, kPreDashPunctuationPartialVersion,
                                      kPreTextCaseFullVersion, kPreTextCasePartialVersion,
                                      kPreKernedSdFontSpacingFullVersion, kPreKernedSdFontSpacingPartialVersion,
                                      kPreImageProportionsFullVersion, kPreImageProportionsPartialVersion,
@@ -1256,7 +1271,7 @@ TEST_F(SectionPersistenceTest, ChangedPatternsInvalidateCompleteAndPartialSectio
   }
 }
 
-TEST_F(SectionPersistenceTest, DashPunctuationInvalidatesCompleteAndSuspendedSections) {
+TEST_F(SectionPersistenceTest, RejectsPreviousCompleteAndSuspendedLayoutVersions) {
   for (const bool partial : {false, true}) {
     Storage.reset();
     SectionHarness harness;
@@ -1271,10 +1286,16 @@ TEST_F(SectionPersistenceTest, DashPunctuationInvalidatesCompleteAndSuspendedSec
     }
     auto bytes = Storage.bytes(harness.section.filePath);
     ASSERT_GT(bytes.size(), sizeof(uint32_t));
-    bytes[sizeof(uint32_t)] = partial ? kPreDashPunctuationPartialVersion : kPreDashPunctuationFullVersion;
-    Storage.put(harness.section.filePath, bytes);
-    Section reopened(harness.epub, 0, harness.renderer);
-    EXPECT_FALSE(reopened.loadSectionFile(harness.spec));
+    for (const auto version :
+         {kPreOrnamentFullVersion, uint8_t{0x86},  // 0x86: never a real complete version; used
+                                                    // transiently as a partial stamp during ornament-fix testing
+          kPreOrnamentPartialVersion, partial ? kPreBookmarkCorrectionPartialVersion : kPreBookmarkCorrectionFullVersion,
+          partial ? kPreDashPunctuationPartialVersion : kPreDashPunctuationFullVersion}) {
+      bytes[sizeof(uint32_t)] = version;
+      Storage.put(harness.section.filePath, bytes);
+      Section reopened(harness.epub, 0, harness.renderer);
+      EXPECT_FALSE(reopened.loadSectionFile(harness.spec));
+    }
   }
 }
 
@@ -1333,9 +1354,9 @@ TEST_F(SectionPersistenceTest, ProseAlignmentPolicyRejectsOldCompleteAndSuspende
         constexpr size_t wordLayoutIdentityOffset = sizeof(uint32_t) + 2 * sizeof(uint8_t) + sizeof(int) +
                                                     sizeof(float) + 3 * sizeof(bool) + 2 * sizeof(uint16_t);
         ASSERT_GE(bytes.size(), wordLayoutIdentityOffset + sizeof(testHyphenationIdentity));
-        // Light mode lacks the bitmap/drop-cap identity. The earlier firmware
-        // used just the pattern hash for a layout without Focus Reading.
-        memcpy(bytes.data() + wordLayoutIdentityOffset, &testHyphenationIdentity, sizeof(testHyphenationIdentity));
+        // Keep the current justification stamp while removing the earlier prose override stamp.
+        const uint32_t oldIdentity = testHyphenationIdentity ^ 0x4A535431u;
+        memcpy(bytes.data() + wordLayoutIdentityOffset, &oldIdentity, sizeof(oldIdentity));
         Storage.put(harness.section.filePath, bytes);
         Section reopened(harness.epub, 0, harness.renderer, sectionCacheSuffixForRenderMode(EpubRenderMode::Light));
         EXPECT_EQ(reopened.loadSectionFile(harness.spec), !embeddedStyle || align == CssTextAlign::None);
@@ -1353,6 +1374,7 @@ TEST_F(SectionPersistenceTest, HardBreakSpacingOnlyInvalidatesLayoutsWithExtraPa
       SectionHarness harness(EpubRenderMode::Light);
       harness.spec.renderMode = EpubRenderMode::Light;
       harness.spec.embeddedStyle = false;
+      harness.spec.paragraphAlignment = static_cast<uint8_t>(CssTextAlign::Left);
       harness.spec.extraParagraphSpacing = extraSpacing;
       harness.begin();
       harness.appendPages(1);
@@ -1374,6 +1396,41 @@ TEST_F(SectionPersistenceTest, HardBreakSpacingOnlyInvalidatesLayoutsWithExtraPa
       Storage.put(harness.section.filePath, bytes);
       Section reopened(harness.epub, 0, harness.renderer, sectionCacheSuffixForRenderMode(EpubRenderMode::Light));
       EXPECT_EQ(reopened.loadSectionFile(harness.spec), !extraSpacing);
+    }
+  }
+}
+
+TEST_F(SectionPersistenceTest, JustificationSpacingRejectsOnlyPotentiallyJustifiedOldPages) {
+  for (const bool partial : {false, true}) {
+    for (const bool embeddedStyle : {false, true}) {
+      for (const auto alignment : {CssTextAlign::Left, CssTextAlign::Justify, CssTextAlign::None}) {
+        Storage.reset();
+        testHyphenationIdentity = 41;
+        SectionHarness harness(EpubRenderMode::Light);
+        harness.spec.renderMode = EpubRenderMode::Light;
+        harness.spec.embeddedStyle = embeddedStyle;
+        harness.spec.paragraphAlignment = static_cast<uint8_t>(alignment);
+        harness.begin();
+        harness.appendPages(1);
+        if (partial)
+          harness.section.suspendBuild();
+        else
+          ASSERT_TRUE(harness.section.finalizeBuild());
+        Section current(harness.epub, 0, harness.renderer, sectionCacheSuffixForRenderMode(EpubRenderMode::Light));
+        ASSERT_TRUE(current.loadSectionFile(harness.spec));
+
+        auto bytes = Storage.bytes(harness.section.filePath);
+        constexpr size_t offset = sizeof(uint32_t) + 2 * sizeof(uint8_t) + sizeof(int) + sizeof(float) +
+                                  3 * sizeof(bool) + 2 * sizeof(uint16_t);
+        // Simulate the layout identity from before the justification change.
+        const uint32_t oldIdentity =
+            testHyphenationIdentity ^ ((embeddedStyle && alignment != CssTextAlign::None) ? 0x50414C31u : 0u);
+        ASSERT_GE(bytes.size(), offset + sizeof(oldIdentity));
+        memcpy(bytes.data() + offset, &oldIdentity, sizeof(oldIdentity));
+        Storage.put(harness.section.filePath, bytes);
+        Section reopened(harness.epub, 0, harness.renderer, sectionCacheSuffixForRenderMode(EpubRenderMode::Light));
+        EXPECT_EQ(reopened.loadSectionFile(harness.spec), !embeddedStyle && alignment == CssTextAlign::Left);
+      }
     }
   }
 }

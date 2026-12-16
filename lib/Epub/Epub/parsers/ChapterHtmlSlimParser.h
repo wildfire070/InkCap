@@ -116,6 +116,9 @@ class ChapterHtmlSlimParser {
   bool currentPageVisibleOffsetSet = false;
   int fontId;
   uint16_t rootFontScale = 256;
+  std::array<int, MAX_BLOCK_STYLE_DEPTH> blockStyleDepths_{};
+  std::array<uint16_t, MAX_BLOCK_STYLE_DEPTH> imageContainerWidths_{};
+  BlockStyle pushBlockStyle(const BlockStyle& own, const CssStyle& css, float emSize);
   int currentTextFontId() const;
   // Returns true only when a smaller body declaration was normalized.
   bool applyBlockFontSize(const CssStyle& cssStyle, const char* tag, BlockStyle& style);
@@ -152,6 +155,7 @@ class ChapterHtmlSlimParser {
   int imageCounter = 0;
   struct PendingInlineImage {
     uint16_t id;
+    uint8_t linkId;
     std::unique_ptr<ImageBlock> block;
   };
   std::vector<PendingInlineImage> pendingInlineImages;
@@ -328,6 +332,7 @@ class ChapterHtmlSlimParser {
   bool effectiveSub = false;
   CssTextTransform effectiveTextTransform = CssTextTransform::None;
   bool capitalizePending = true;
+  bool pendingFinalSigma = false;
   bool effectiveSmallCaps = false;
   bool effectivePreserveWhitespace = false;
   bool afterPreservedBreak = false;
@@ -649,6 +654,7 @@ class ChapterHtmlSlimParser {
   void abortParse();   // tear down without flushing (error / abandon)
   void releaseInputFile();
 
+  int previousLineGlyphBottom() const;
   void addLineToPage(std::shared_ptr<TextBlock> line, uint32_t visibleOffset, uint32_t referenceOffset);
   const std::deque<std::pair<std::string, uint16_t>>& getAnchors() const { return anchorData; }
   bool wasLowMemoryFallbackTriggered() const { return lowMemoryImageFallback; }

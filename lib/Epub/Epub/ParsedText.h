@@ -23,6 +23,8 @@ class ParsedText {
     uint16_t beforeCharacter;
     uint32_t length;
   };
+  // For same-length case corrections before inline text is laid out.
+  char* lastWordForCase() { return words.empty() ? nullptr : words.back().data(); }
   void setInitialLetter(const char* prefix);
   struct InlineImagePlacement {
     uint16_t id;
@@ -123,7 +125,7 @@ class ParsedText {
   std::vector<InlineImagePlacement> lineImagesScratch;
 
   void reserveTokenCapacity(size_t additionalTokens);
-  int resolveFirstLineIndent(bool isFirstLine, const GfxRenderer& renderer, int fontId) const;
+  int resolveFirstLineIndent(bool isFirstLine, int pageWidth) const;
   // A span-driven indent (poem stanza pattern, see BlockStyle::textIndentYields) gives way before
   // the line does: if the whole block's content already fits pageWidth unindented, but doesn't
   // once the indent is added, the indent shrinks just enough to keep the block on one line rather

@@ -98,11 +98,18 @@ constexpr uint32_t SECTION_CACHE_MAGIC = 0x535843FF;  // bytes: 0xFF, "CXS"
 // v127 (upstream): Preserve spaces after kerned SD-font words.
 // v128 (upstream): Honor EPUB text case and fill missing publisher glyphs.
 // v129 (upstream): Keep closing punctuation attached to explicit hyphens and em dashes.
-constexpr uint8_t SECTION_FILE_VERSION = 129;
+// v130-132 (upstream): Skipped -- these numbers were formerly used as SECTION_FILE_PARTIAL_VERSION
+// values (0x82-0x84) on an earlier release and are retired from the complete-version range so a
+// stale suspended-section stamp can never be misread as a complete one.
+// v133 (upstream): Correct EPUB chapter-end bookmarks and lowercase text.
+// v134 (upstream): Skipped -- used transiently as SECTION_FILE_PARTIAL_VERSION during ornament-fix
+// testing, never a real complete version.
+// v135 (upstream): Preserve EPUB chapter ornaments and drop caps.
+constexpr uint8_t SECTION_FILE_VERSION = 135;
 // Suspended incremental build: valid pages plus LUTs and a parse-watermark trailer.
 // Change this with layout or payload changes so stale partial pages cannot resume
 // under a different layout contract.
-constexpr uint8_t SECTION_FILE_PARTIAL_VERSION = 0x84;
+constexpr uint8_t SECTION_FILE_PARTIAL_VERSION = 0xA1;
 constexpr uint32_t SHAPING_STAMP_MAGIC = 0x31524853;  // "SHR1"
 constexpr uint32_t SHAPING_STAMP_BYTES = 7 * sizeof(uint32_t);
 
@@ -112,6 +119,10 @@ uint32_t wordLayoutIdentity(const ReaderRenderSpec& spec, const std::string& lan
   // Older cached pages added paragraph spacing at explicit HTML line breaks.
   // Complete and suspended layouts without that setting are unchanged.
   if (spec.extraParagraphSpacing) identity ^= 0x42525331u;
+  // Rebuild both complete and suspended pages that can use revised justification.
+  const auto alignment = static_cast<CssTextAlign>(spec.paragraphAlignment);
+  if (spec.embeddedStyle || alignment == CssTextAlign::Justify || alignment == CssTextAlign::None)
+    identity ^= 0x4A535431u;
   // Existing EPUB overrides now apply to prose only. Invalidate only affected
   // layouts, including suspended sections; Book's Style and styles-off are unchanged.
   if (spec.embeddedStyle && spec.paragraphAlignment != static_cast<uint8_t>(CssTextAlign::None))
