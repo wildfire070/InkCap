@@ -1,6 +1,7 @@
 #include "SdFirmwareUpdateActivity.h"
 
 #include <Arduino.h>
+#include <BoardConfig.h>
 #include <GfxRenderer.h>
 #include <HalStorage.h>
 #include <I18n.h>
@@ -205,7 +206,10 @@ void SdFirmwareUpdateActivity::performUpdate() {
     // Publish one scalar rather than sharing a torn (written, total) pair
     // with the render task or blocking flash I/O on a slow panel refresh.
     const auto pct = total ? static_cast<unsigned int>((written * 100ULL) / total) : 0;
-    if (self->progressPercent.exchange(pct) == pct) return;
+    // EEGO A4: each repaint is a full-panel refresh, so step wider to cut how
+    // many fire during a long update.
+    const unsigned int step = BoardConfig::isEegoA4() ? 10u : 1u;
+    if (self->progressPercent.exchange(pct) / step == pct / step) return;
     // immediate=true: wake the render task directly. We're in a tight sync
     // loop so the main loop won't drain the requestedUpdate flag for us.
     self->requestUpdate(true);
