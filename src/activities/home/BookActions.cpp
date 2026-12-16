@@ -565,9 +565,8 @@ bool setBookCompletedOnDisk(const std::string& fullPath, const bool completed) {
   BookReadingStats stats = BookReadingStats::load(cachePath);
   if (stats.isCompleted == completed) return true;
 
-  stats.isCompleted = completed;
+  stats.setCompleted(completed);
   const bool trackStats = BookStatsTracking::isEnabled(cachePath);
-  stats.ensureFinishedDate();
 
   if (!stats.save(cachePath)) {
     LOG_ERR("BookActions", "Could not save completion for: %s", fullPath.c_str());

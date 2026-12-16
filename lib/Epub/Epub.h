@@ -185,6 +185,9 @@ class Epub {
   // (see load()'s retryLostToc) is still due. Cheap: one sidecar byte, no
   // cache load. Usable right after construction, before load().
   bool hasPendingTocRetry() const;
+  // On a fresh Epub, load only the data needed to calculate a saved percentage.
+  // Keep protection and location-based progress semantics without creating a CSS parser.
+  bool loadCachedProgressMetadata();
   // Title and author only, without building the spine/TOC/CSS/cover caches
   // load() does. Reuses an existing metadata cache when there is one unless
   // allowCachedMetadata is false. Cache invalidation is the caller's job, so

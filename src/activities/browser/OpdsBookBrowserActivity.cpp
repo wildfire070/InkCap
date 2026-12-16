@@ -539,6 +539,7 @@ void OpdsBookBrowserActivity::buildDownloadScreen(UiApp::ScreenType& screen) {
   screen.target().text(screen.takeTop(lh, gap), statusMessage.c_str(), centered);
 
   const fui::Rect bar = screen.takeTop(barH, gap).inset(fui::Insets{0, 50, 0, 50});
+  downloadProgressRect = bar;
   if (downloadTotal > 0) {
     fui::ProgressBarProps progress;
     progress.value = static_cast<int32_t>(downloadProgress);
@@ -612,7 +613,28 @@ void OpdsBookBrowserActivity::render(RenderLock&&) {
   uiReady = false;
   renderUiApp(app, uiTarget);
   uiReady = true;
-  renderer.displayBuffer(screenTransitionRefresh.modeFor(static_cast<uint8_t>(state)));
+  const auto mode = screenTransitionRefresh.modeFor(static_cast<uint8_t>(state));
+  if (state != BrowserState::DOWNLOADING) {
+    lastDownloadProgressRect = {};
+    renderer.displayBuffer(mode);
+    return;
+  }
+
+  const auto rect = downloadProgressRect;
+  const auto previous = lastDownloadProgressRect;
+  const auto orientation = renderer.getOrientation();
+  const bool canKeepChrome = rect.width > 0 && rect.height > 0 && rect.x == previous.x && rect.y == previous.y &&
+                             rect.width == previous.width && rect.height == previous.height &&
+                             orientation == lastDownloadOrientation;
+  lastDownloadProgressRect = rect;
+  lastDownloadOrientation = orientation;
+  // Rebuild the FreeInkUI frame and Cancel hit target normally. Only the bar
+  // changes between updates of the same transfer; transitions still paint fully.
+  if (canKeepChrome && renderer.supportsBoundedMonochromeWindow() &&
+      renderer.displayWindow(rect.x, rect.y, rect.width, rect.height, false)) {
+    return;
+  }
+  renderer.displayBuffer(mode);
 }
 
 void OpdsBookBrowserActivity::showLoadingBeforeFetch() {
@@ -1060,6 +1082,7 @@ void OpdsBookBrowserActivity::downloadBook(DownloadRequest request, const std::s
     state = BrowserState::DOWNLOADING;
     statusMessage = request.title;
     downloadProgress = downloadTotal = 0;
+    lastDownloadProgressRect = {};
     cancelDownload = false;
     goHomeAfterCancel = false;
     downloadSelectorIndex = selectorIndex;
@@ -1075,7 +1098,7 @@ void OpdsBookBrowserActivity::downloadBook(DownloadRequest request, const std::s
 
 #ifdef SIMULATOR
   {
-    RenderLock lock(*this);
+    RenderLock lock;
     downloadProgress = 1;
     downloadTotal = 2;
   }
@@ -1160,7 +1183,7 @@ void OpdsBookBrowserActivity::downloadBook(DownloadRequest request, const std::s
         {
           // downloadProgress/downloadTotal are read by render() on the render task
           // with no lock of its own on that side either -- guard the only mutation.
-          RenderLock lock(*this);
+          RenderLock lock;
           downloadProgress = downloaded;
           downloadTotal = total;
         }

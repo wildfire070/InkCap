@@ -204,6 +204,8 @@ class EpubReaderActivity final : public Activity {
   uint16_t sessionPaceSampleCount = 0;
   BookPageEstimate bookPageEstimate;
   StableReadingPace stableReadingPace;
+  // In-memory only: one opening of this book, independent of saved book totals.
+  BookReadingSpeed sessionReadingSpeed;
   ReadingSpeedPageWords readingSpeedPageWords;
   bool readingSpeedContinuation = false;
   bool readingSpeedWarmupPending = true;
@@ -420,6 +422,10 @@ class EpubReaderActivity final : public Activity {
   bool lowMemoryPartialRestartAttempted = false;
   bool hasIndexingPsram = false;
   std::unique_ptr<Section> nextChapterBuild;
+  // Idle work first walks the remaining members of the explicit chapter group.
+  // This cursor survives a page redraw, but never a section or layout change.
+  int nextChapterSiblingSpine = -1;
+  bool chapterSiblingCountChanged = false;
   bool nextChapterBuildAttempted = false;
   bool nextChapterBuildReplacesLayout = false;
   std::atomic<unsigned long> lastIdleIndexMs{0};

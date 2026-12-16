@@ -110,8 +110,6 @@ bool isNoBreakBeforeCjkPunctuation(const uint32_t cp) {
   }
 }
 
-bool isClosingPunctuationForJustify(const uint32_t cp) { return isNoBreakBeforeCjkPunctuation(cp); }
-
 bool isNoBreakAfterCjkPunctuation(const uint32_t cp) {
   switch (cp) {
     case '(':
@@ -408,9 +406,8 @@ int guideDotNaturalGap(const GfxRenderer& renderer, const int fontId, const std:
          renderer.getSpaceAdvance(fontId, GUIDE_DOT_CODEPOINT, firstCodepoint(rightWord), EpdFontFamily::REGULAR);
 }
 
-size_t guideDotGapSlots(const std::string& rightWord) {
-  return 1 + (isClosingPunctuationForJustify(firstCodepoint(rightWord)) ? 0 : 1);
-}
+// One explicit word space becomes two balanced gaps around the guide dot.
+constexpr size_t GUIDE_DOT_GAP_SLOTS = 2;
 
 int wordSpacingExtraFromGap(const int gap, const uint8_t wordSpacing) { return WordSpacing::extra(gap, wordSpacing); }
 
@@ -459,14 +456,13 @@ size_t gapSlotsBeforeToken(const std::string& leftWord, const std::string& right
                                        parseInlineImageToken(rightWord.c_str(), imageId, imageWidth, imageHeight)))
     return 0;
   if (guideDotBefore) {
-    return guideDotGapSlots(rightWord);
+    return GUIDE_DOT_GAP_SLOTS;
   }
-  // A same-word boundary may allow wrapping after a hyphen, but must not stretch.
-  // CJK boundaries (noSpaceBefore without continues) remain justification slots.
-  if (continues) {
-    return rightWord == " " ? 1 : 0;
-  }
-  return isClosingPunctuationForJustify(firstCodepoint(rightWord)) ? 0 : 1;
+  // Attached tokens include nonbreaking spaces and intra-word breaks after visible hyphens.
+  if (continues) return 0;
+  // A real word space stretches regardless of the following glyph. In particular,
+  // » and › can open a German quotation. Only gapless CJK boundaries need kinsoku.
+  return !noSpaceBefore || !isNoBreakBeforeCjkPunctuation(firstCodepoint(rightWord)) ? 1 : 0;
 }
 
 int guideDotSecondGap(const GfxRenderer& renderer, const int fontId, const std::string& rightWord) {
@@ -1029,8 +1025,7 @@ void ParsedText::ensureRubyCapacity() {
   // and no large contiguous reallocation to avoid). Kept for call-site stability.
 }
 
-int ParsedText::resolveFirstLineIndent(const bool isFirstLine, const GfxRenderer& /*renderer*/,
-                                       const int /*fontId*/) const {
+int ParsedText::resolveFirstLineIndent(const bool isFirstLine, const int pageWidth) const {
   const bool naturalAlign =
       blockStyle.alignment == CssTextAlign::Justify || blockStyle.alignment == CssTextAlign::None ||
       (blockStyle.isRtl ? blockStyle.alignment == CssTextAlign::Right : blockStyle.alignment == CssTextAlign::Left);
@@ -1044,6 +1039,10 @@ int ParsedText::resolveFirstLineIndent(const bool isFirstLine, const GfxRenderer
     // first-line indent once blank-line paragraph separation makes it typographically redundant.
     if (blockStyle.textIndentYields || blockStyle.textIndent < 0 || !extraParagraphSpacing ||
         forceParagraphIndents) {
+      uint16_t id, width, height;
+      if (blockStyle.textIndent > 0 && !words.empty() &&
+          parseInlineImageToken(words.front().c_str(), id, width, height) && width + blockStyle.textIndent > pageWidth)
+        return 0;
       return blockStyle.textIndent;
     }
     return 0;
@@ -1423,7 +1422,7 @@ bool ParsedText::computeLineBreaks(Arena& scratchArena, const GfxRenderer& rende
            !TokenBoundary::allowsBreak(continuesVec[index + 1], noSpaceBeforeVec[index + 1]);
   };
 
-  int firstLineIndent = resolveFirstLineIndent(true, renderer, fontId);
+  int firstLineIndent = resolveFirstLineIndent(true, pageWidth);
 
   // Ensure any word that would overflow even as the first entry on a line is split using fallback hyphenation.
   for (size_t i = 0; i < wordWidths.size(); ++i) {
@@ -1599,7 +1598,7 @@ bool ParsedText::computeHyphenatedLineBreaks(const GfxRenderer& renderer, const 
                                              std::vector<bool>& noSpaceBeforeVec,
                                              ArenaVector<size_t>& lineBreakIndices, const size_t maxLines,
                                              const int16_t blockStartY, const int lineHeight) {
-  int firstLineIndent = resolveFirstLineIndent(true, renderer, fontId);
+  int firstLineIndent = resolveFirstLineIndent(true, pageWidth);
 
   // A span-indent (poem line) gives way before the line does: see computeLineBreaks.
   if (blockStyle.textIndentYields && firstLineIndent > 0 && !wordWidths.empty()) {
@@ -1976,7 +1975,7 @@ bool ParsedText::extractLine(Arena& scratchArena, const size_t breakIndex, const
       trackReferenceOffsets && lastBreakAt < wordReferenceOffsets.size() ? wordReferenceOffsets[lastBreakAt] : 0;
   size_t lineWordCount = lineBreak - lastBreakAt;
 
-  int firstLineIndent = resolveFirstLineIndent(breakIndex == 0, renderer, fontId);
+  int firstLineIndent = resolveFirstLineIndent(breakIndex == 0, pageWidth);
 
   auto& lineWords = lineWordsScratch;
   auto& lineWordStyles = lineStylesScratch;
@@ -2010,6 +2009,8 @@ bool ParsedText::extractLine(Arena& scratchArena, const size_t breakIndex, const
   lineSourceRangesScratch.clear();
   lineSourceRangesScratch.reserve(lineWordCount);
 
+  const bool shouldResolveVisualOrder = blockStyle.isRtl || hasRtlWord;
+  bool hasBidiObject = false;
   for (size_t i = 0; i < lineWordCount; ++i) {
     const size_t sourceIndex = lastBreakAt + i;
     TextBlock::SourceRange source{wordSourceOffsets[sourceIndex], wordSourceOffsets[sourceIndex]};
@@ -2021,8 +2022,13 @@ bool ParsedText::extractLine(Arena& scratchArena, const size_t breakIndex, const
       if (i == 0 && initialLetter[0]) source.start -= std::min(source.start, countCodepoints(initialLetter));
     }
     lineSourceRangesScratch.push_back(source);
-    std::string word = std::move(words[sourceIndex]);
-    lineWords.push_back(std::move(word));
+    if (shouldResolveVisualOrder && words[sourceIndex][0] == '\x01') {
+      // An embedded object is neutral in Unicode bidi ordering.
+      lineWords.emplace_back("\xEF\xBF\xBC");
+      hasBidiObject = true;
+    } else {
+      lineWords.push_back(std::move(words[sourceIndex]));
+    }
     lineWordStyles.push_back(wordStyles[sourceIndex]);
     lineWordWidths.push_back(wordWidths[sourceIndex]);
     lineFocusBoundary.push_back(wordFocusBoundary[sourceIndex]);
@@ -2074,9 +2080,13 @@ bool ParsedText::extractLine(Arena& scratchArena, const size_t breakIndex, const
 
   visualOrderScratch.clear();
   visualOrderScratch.reserve(lineWordCount);
-  const bool shouldResolveVisualOrder = blockStyle.isRtl || hasRtlWord;
   const bool willReorder =
       shouldResolveVisualOrder && BidiUtils::computeVisualWordOrder(lineWords, blockStyle.isRtl, visualOrderScratch);
+  if (hasBidiObject) {
+    for (size_t i = 0; i < lineWordCount; ++i) {
+      if (words[lastBreakAt + i][0] == '\x01') lineWords[i] = std::move(words[lastBreakAt + i]);
+    }
+  }
 
   ArenaVector<int16_t> lineXPos(scratchArena);
   if (!lineXPos.reserve(lineWordCount)) {
@@ -2141,7 +2151,13 @@ bool ParsedText::extractLine(Arena& scratchArena, const size_t breakIndex, const
         guideDotBefore = forwardAdjacent && lineGuideDotBefore[currSrc];
       }
       reorderedContinuesScratch.push_back(continues);
-      reorderedNoSpaceBeforeScratch.push_back(!continues && noSpaceBeforeVec[lastBreakAt + src]);
+      bool noSpace = !continues && noSpaceBeforeVec[lastBreakAt + src];
+      if (i > 0 && (reorderedWordsScratch[i - 1][0] == '\x01' || reorderedWordsScratch[i][0] == '\x01')) {
+        const auto prev = visualOrderScratch[i - 1];
+        noSpace = (prev + 1 == src && noSpaceBeforeVec[lastBreakAt + src]) ||
+                  (src + 1 == prev && noSpaceBeforeVec[lastBreakAt + prev]);
+      }
+      reorderedNoSpaceBeforeScratch.push_back(noSpace);
       reorderedGuideDotBeforeScratch.push_back(!continues && guideDotBefore);
     }
 
@@ -2373,9 +2389,7 @@ bool ParsedText::extractLine(Arena& scratchArena, const size_t breakIndex, const
                                      outStyles[outStyles.size() - 2], wordSpacing) /
             2;
         const int secondGap =
-            guideDotSecondGap(renderer, fontId, outWords.back()) +
-            (isClosingPunctuationForJustify(firstCodepoint(outWords.back())) ? 0 : activeJustifyExtra) +
-            wordSpacingSecondHalf;
+            guideDotSecondGap(renderer, fontId, outWords.back()) + activeJustifyExtra + wordSpacingSecondHalf;
         const int dotX = static_cast<int>(lineXPos[i]) - secondGap -
                          renderer.getTextAdvanceX(fontId, GUIDE_DOT_UTF8, EpdFontFamily::REGULAR);
         const int dotDelta = dotX - static_cast<int>(outXPos[outXPos.size() - 2]);
