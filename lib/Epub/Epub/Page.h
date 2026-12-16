@@ -62,10 +62,12 @@ class PageLine final : public PageElement {
 class PageImage final : public PageElement {
   std::unique_ptr<ImageBlock> imageBlock;
   bool inlineImage = false;
+  uint8_t linkId = 0;
 
  public:
-  PageImage(std::unique_ptr<ImageBlock> block, const int16_t xPos, const int16_t yPos, const bool inlineImage = false)
-      : PageElement(xPos, yPos), imageBlock(std::move(block)), inlineImage(inlineImage) {}
+  PageImage(std::unique_ptr<ImageBlock> block, const int16_t xPos, const int16_t yPos, const bool inlineImage = false,
+            const uint8_t linkId = 0)
+      : PageElement(xPos, yPos), imageBlock(std::move(block)), inlineImage(inlineImage), linkId(linkId) {}
   void render(GfxRenderer& renderer, int fontId, int xOffset, int yOffset, bool foregroundBlack = true) override;
   bool render(GfxRenderer& renderer, int fontId, int xOffset, int yOffset, bool foregroundBlack, bool imageGrayscale);
   void renderPlaceholder(GfxRenderer& renderer, int xOffset, int yOffset, bool foregroundBlack) const;
@@ -74,6 +76,7 @@ class PageImage final : public PageElement {
   static std::unique_ptr<PageImage> deserialize(FsFile& file);
   const ImageBlock& getImageBlock() const { return *imageBlock; }
   bool isInlineImage() const { return inlineImage; }
+  uint8_t getLinkId() const { return linkId; }
 };
 
 class PageHorizontalRule final : public PageElement {

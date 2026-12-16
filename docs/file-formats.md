@@ -1049,6 +1049,14 @@ override a surviving versioned slot on re-upgrade. Export or back up both slots
 before switching firmware. This change does not invalidate EPUB layout caches.
 TXT and XTC progress formats are unchanged.
 
+When opening an EPUB with no CrossInk progress slots, CrossInk can also read
+a legacy progress record from CrossPoint's
+`epub_<legacy-path-hash>_<file-size>_<packed-FAT-modification-time>/progress.bin`.
+Only the exact key for the current EPUB is used, and a missing timestamp
+disables this fallback. CrossPoint's original files stay untouched; normal
+reader saves go to CrossInk's own slots. A renamed, replaced, or re-timestamped
+book may no longer match. Other files in the CrossPoint cache are not imported.
+
 ### EPUB `progress-path.bin`
 
 This optional file in an EPUB cache lets progress sync find the book without
@@ -1297,7 +1305,21 @@ A missing or mismatched record falls back to individual chapter cache checks.
 
 ## `section.bin`
 
-### Version 129 (current development)
+### Version 135 (current development)
+
+Inline ornaments respect their container width, paragraph indent and neighboring text.
+Left floats use standalone image placement. PageImage uses bit 0 of its flags byte
+for inline placement and bits 1–6 for its page link ID (zero for an unlinked
+image). Complete sections use version 135 and suspended sections use `0xA1`.
+Version 134 was used for suspended sections during ornament testing.
+
+### Version 133
+
+Publisher lowercase fixes rebuild complete sections at version 133 and
+suspended sections at `0xA0`. Versions 130–132 are reserved for the old
+suspended formats `0x82`–`0x84`. The page payload is unchanged.
+
+### Version 129
 
 Closing punctuation stays attached to an explicit hyphen or em dash, including
 across inline formatting and in Focus Reading. Complete sections use version

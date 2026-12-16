@@ -1551,7 +1551,8 @@ void EpubReaderActivity::pauseReadingPaceTimer(const char* reason) {
     recordCurrentPageReadingTime(reason);
   }
   pageShownAtMs = 0UL;
-  paceSampleWarmupPending = true;
+  // The resumed timer covers only part of the page, but WPM counts all its words.
+  armReadingPaceWarmup(reason);
 }
 
 void EpubReaderActivity::commitReadingStatsSession() {
@@ -1584,6 +1585,8 @@ void EpubReaderActivity::finalizeReadingStatsOnExit() {
 void EpubReaderActivity::syncStatsTrackingState() {
   const bool enabled = SETTINGS.shouldTrackReadingStats() && bookStatsEnabled;
   if (enabled == statsTrackingActive) return;
+  std::optional<RenderLock> statsLock;
+  if (!RenderLock::heldByCurrentTask()) statsLock.emplace(*this);
   if (statsTrackingActive && !enabled && epub) {
     commitReadingStatsSession();
     pendingStatsCommit = true;
@@ -1592,6 +1595,7 @@ void EpubReaderActivity::syncStatsTrackingState() {
     }
   }
   statsTrackingActive = enabled;
+  sessionReadingSpeed = {};
   sessionReadingSeconds = 0;
   statsCheckpointRevision = 0;
   dailyReadingSession.reset();
@@ -2569,7 +2573,7 @@ void EpubReaderActivity::onEnter() {
     APP_STATE.saveToFile();
   } else {
     EpubReaderUtils::Progress progress;
-    if (EpubReaderUtils::loadProgress(*epub, progress)) {
+    if (EpubReaderUtils::loadProgressForReader(*epub, progress)) {
       progressLoaded = true;
       currentSpineIndex = progress.spineIndex;
       nextPageNumber = progress.pageNumber;
@@ -2657,6 +2661,7 @@ void EpubReaderActivity::onEnter() {
           stats.avgSecondsPerForwardPage, stats.paceSampleCount, static_cast<unsigned long>(cumulativeAvgSeconds));
 #endif
   armReadingPaceWarmup("reader_open");
+  sessionReadingSpeed = {};
   sessionReadingSeconds = 0;
   statsCheckpointRevision = 0;
   dailyReadingSession.reset();
@@ -3243,63 +3248,99 @@ void EpubReaderActivity::advanceBackgroundSectionBuild() {
   }
   if (!epub || section->pageCount == 0 || automaticPageTurnActive || completionPromptQueued ||
       readerInputWakePending() || lastPresentedSpine != currentSpineIndex ||
-      lastPresentedPage != section->currentPage || currentSpineIndex + 1 >= epub->getSpineItemsCount() ||
-      (nextChapterBuildAttempted && !nextChapterBuild))
+      lastPresentedPage != section->currentPage || (nextChapterBuildAttempted && !nextChapterBuild))
     return;
   requestIdleChapterWork(IdleChapterWork::PrepareNextChapter);
 }
 
 void EpubReaderActivity::advanceNextChapterBuild() {
-  const int nextSpine = currentSpineIndex + 1;
+  // The foreground estimate already resolved the explicit group metadata. Keep
+  // its bounds even when a completed sibling invalidates the cached totals.
+  const bool grouped = chapterGroupEstimate.currentSpineIndex == currentSpineIndex;
+  const int lastSpine = grouped ? chapterGroupEstimate.lastSpineIndex : currentSpineIndex;
+  if (grouped && nextChapterSiblingSpine < 0) {
+    nextChapterSiblingSpine = !chapterGroupEstimate.valid || chapterGroupEstimate.siblingEstimateUsed ||
+                                      chapterGroupEstimate.unknownSiblingCount > 0
+                                  ? chapterGroupEstimate.firstSpineIndex
+                                  : lastSpine + 1;
+    if (nextChapterSiblingSpine == currentSpineIndex) ++nextChapterSiblingSpine;
+  }
+  const bool completeSibling = grouped && nextChapterSiblingSpine <= lastSpine;
+  const int nextSpine = completeSibling ? nextChapterSiblingSpine : lastSpine + 1;
+  const auto finishCandidate = [&](const bool publishedComplete) {
+    if (!completeSibling) {
+      nextChapterBuildAttempted = true;
+      return;
+    }
+    chapterSiblingCountChanged |= publishedComplete;
+    ++nextChapterSiblingSpine;
+    if (nextChapterSiblingSpine == currentSpineIndex) ++nextChapterSiblingSpine;
+    if (nextChapterSiblingSpine > lastSpine && chapterSiblingCountChanged) {
+      // Keep the old estimate readable until the whole group can be rescanned.
+      chapterCountRefreshPending = true;
+    }
+  };
+  if (nextSpine >= epub->getSpineItemsCount()) {
+    nextChapterBuildAttempted = true;
+    return;
+  }
+
   releaseGrayscaleStripScratch();
   const uint32_t loansBefore = renderer.frameBufferLoanCount();
   if (!nextChapterBuild) {
     if (!MemoryBudget::hasHeap(MemoryBudget::snapshot(), MemoryBudget::OPTIONAL_EPUB_REBUILD_MIN_FREE,
                                MemoryBudget::OPTIONAL_EPUB_REBUILD_MIN_MAX_ALLOC))
       return;
-    nextChapterBuildAttempted = true;
     const auto profile = buildProfileForRenderMode(normalizeRenderMode(SETTINGS.epubRenderMode));
     auto next =
         makeUniqueNoThrow<Section>(epub, nextSpine, renderer, sectionCacheSuffixForRenderMode(profile.renderMode));
     if (!next) {
       LOG_ERR("ERS", "Failed to allocate incremental next-chapter builder: spine=%d", nextSpine);
+      finishCandidate(false);
       return;
     }
-    const auto spec =
-        readerRenderSpecForProfile(SETTINGS.getReaderFontId(), buildViewportWidth, buildViewportHeight, profile);
+    const int fontId = completeSibling && activeSectionFontId != 0 ? activeSectionFontId : SETTINGS.getReaderFontId();
+    const auto spec = readerRenderSpecForProfile(fontId, buildViewportWidth, buildViewportHeight, profile);
     bool layoutMismatch = false;
     if (next->loadSectionFile(spec, &layoutMismatch)) {
-      if (!next->isPartial() || next->pageCount >= NEXT_CHAPTER_PREFETCH_PAGES) return;
+      if (!next->isPartial() || (!completeSibling && next->pageCount >= NEXT_CHAPTER_PREFETCH_PAGES)) {
+        finishCandidate(false);
+        return;
+      }
     } else if (!layoutMismatch && next->hasLayoutCache()) {
       // Preserve a cache when a read error leaves its compatibility uncertain.
+      finishCandidate(false);
       return;
     }
     SectionBuildOptions options{};
     options.deferAdvancePrewarm = true;
+    options.streamFirstPage = completeSibling;  // Pace long XHTML extractions too.
     bool cancelled = false;
     options.shouldCancel = [](void*) { return readerInputWakePending(); };
     options.cancellationObserved = &cancelled;
     if (next->startBuild(spec, options)) {
       nextChapterBuild = std::move(next);
       nextChapterBuildReplacesLayout = layoutMismatch;
-    } else if (cancelled) {
-      nextChapterBuildAttempted = false;
-    } else {
+    } else if (!cancelled) {
       LOG_ERR("ERS", "Failed to start incremental next-chapter build: spine=%d", nextSpine);
+      finishCandidate(false);
     }
   } else if (!BackgroundBuildMemoryGuard::hasHeap(MemoryBudget::snapshot())) {
     LOG_DBG("ERS", "Suspending incremental next-chapter build under memory pressure: spine=%d", nextSpine);
     nextChapterBuild.reset();
+    finishCandidate(false);
   } else if (!nextChapterBuild->buildSomeMore(BACKGROUND_BUILD_PAGES_PER_TICK, /*singleParseStep=*/true)) {
     LOG_ERR("ERS", "Incremental next-chapter build failed: spine=%d", nextSpine);
     nextChapterBuild.reset();
-  } else if (nextChapterBuild->isBuildComplete() || nextChapterBuild->pageCount >= NEXT_CHAPTER_PREFETCH_PAGES) {
+    finishCandidate(false);
+  } else if (nextChapterBuild->isBuildComplete() ||
+             (!completeSibling && nextChapterBuild->pageCount >= NEXT_CHAPTER_PREFETCH_PAGES)) {
+    const bool complete = nextChapterBuild->isBuildComplete();
     nextChapterBuild->suspendBuild(nextChapterBuildReplacesLayout);
-    if (nextChapterBuild->isBuildComplete() || nextChapterBuild->isPartial()) {
-      chapterGroupEstimate.valid = false;
-      LOG_DBG("ERS", "Incremental next chapter ready: spine=%d pages=%u", nextSpine, nextChapterBuild->pageCount);
-    }
+    LOG_DBG("ERS", "Idle %s ready: spine=%d pages=%u complete=%d", completeSibling ? "chapter sibling" : "next chapter",
+            nextSpine, nextChapterBuild->pageCount, complete);
     nextChapterBuild.reset();
+    finishCandidate(complete);
   }
   invalidatePageBufferAfterBuild(loansBefore);
 }
@@ -6063,6 +6104,7 @@ void EpubReaderActivity::resetReadingPaceData() {
   // page-based estimate but should keep the accumulated word and time samples.
   paceDirty = paceDirty || stats.readingSpeed.samples != 0;
   stats.readingSpeed = {};
+  sessionReadingSpeed = {};
   if (epub) {
     epub->setupCacheDir();
     stats.save(epub->getCachePath());
@@ -6098,6 +6140,7 @@ void EpubReaderActivity::resetCurrentBookStatsAfterDelete() {
   sessionStartPaceMillis = 0;
   sessionStartPaceSampleCount = 0;
   readingSessionDates.reset();
+  sessionReadingSpeed = {};
   armReadingPaceWarmup("book_stats_delete");
   initializeCompletionPromptTrigger();
 }
@@ -6839,8 +6882,7 @@ void EpubReaderActivity::setBookCompleted(bool isCompleted) {
     return;
   }
 
-  stats.isCompleted = isCompleted;
-  stats.ensureFinishedDate();
+  stats.setCompleted(isCompleted);
   if (isCompleted) {
     completionPromptShown = true;
     if (SETTINGS.removeReadBooksFromRecents) {
@@ -7238,7 +7280,10 @@ void EpubReaderActivity::pageTurn(RenderLock& lock, bool isForwardTurn, const ch
         forwardReadSeconds <= SETTINGS.getReadingIdleTimeThresholdSeconds()) {
       // WPM includes chapter-ending pages. Its warm-up must not depend on
       // the page-based ETA accepting a sample from the same turn.
-      if (!readingSpeedWarmupPending) stats.readingSpeed.record(readingSpeedPageWords.words, forwardReadSeconds);
+      if (!readingSpeedWarmupPending) {
+        stats.readingSpeed.record(readingSpeedPageWords.words, forwardReadSeconds);
+        sessionReadingSpeed.record(readingSpeedPageWords.words, forwardReadSeconds);
+      }
       readingSpeedWarmupPending = false;
     }
     recordCurrentPageReadingTime(source, /*deferStorage=*/true);
@@ -7523,6 +7568,8 @@ void EpubReaderActivity::render(RenderLock&& lock) {
       syncPageReadingPaceLayout(viewportWidth, viewportHeight);
     preparedNextSpineIndex = -1;
     nextChapterBuildAttempted = false;
+    nextChapterSiblingSpine = -1;
+    chapterSiblingCountChanged = false;
     // Section loading/indexing can need a large contiguous block. Return the
     // render-only strip before starting that work.
     releaseGrayscaleStripScratch();
@@ -9687,6 +9734,7 @@ void EpubReaderActivity::renderIdle() {
   if (work == IdleChapterWork::RefreshCount) {
     if (!chapterCountRefreshPending) return;
     chapterCountRefreshPending = false;
+    refreshChapterGroupEstimate(buildViewportWidth, buildViewportHeight);
     refreshChapterCountStatusBars();
   } else if (work == IdleChapterWork::PrepareNextChapter) {
     if (readerInputWakePending()) return;
@@ -9720,8 +9768,10 @@ void EpubReaderActivity::refreshChapterCountStatusBars() {
   if (strips[0].height == 0 && strips[1].height == 0) return;
   // Recheck the displayed page before touching the framebuffer. Some
   // grayscale waveforms alter pixels outside the requested rectangle.
-  if (presentedPageUsesGrayscale && !renderer.canUpdateGrayscaleWindow()) return;
-
+  if (presentedPageUsesGrayscale && !renderer.canUpdateGrayscaleWindow()) {
+    requestUpdate();
+    return;
+  }
   std::optional<FontCacheManager::PrewarmScope> prewarm;
   if (auto* fontCache = renderer.getFontCacheManager()) {
     prewarm.emplace(*fontCache, FontCacheManager::PreparationPolicy::Normal);
@@ -9852,6 +9902,10 @@ void EpubReaderActivity::renderStatusBar(const bool onlyChapterCountBars) const 
                                     formatTimeLeftLabel(chapterTime, sizeof(chapterTime), false)
                                 ? chapterTime
                                 : nullptr;
+  if (!activeFootnotePreview && statsTrackingActive) {
+    if (uses(ReaderStatusBarItem::SessionWpm)) content.sessionWpm = sessionReadingSpeed.wordsPerMinute();
+    if (uses(ReaderStatusBarItem::BookWpm)) content.bookWpm = stats.readingSpeed.wordsPerMinute();
+  }
   content.bookmarked = bookmarked;
   content.showProgress = !activeFootnotePreview;
   content.pageCountEstimated = pageCountEstimated;
@@ -9916,11 +9970,19 @@ void EpubReaderActivity::refreshChapterGroupEstimate(const uint16_t viewportWidt
   mix(SETTINGS.wordSpacing);
   mix(SETTINGS.characterSpacing);
   mix(SETTINGS.epubRenderMode);
-  if (chapterGroupEstimate.valid && chapterGroupEstimate.currentSpineIndex == currentSpineIndex &&
+  const bool siblingCountsReady = chapterSiblingCountChanged && nextChapterSiblingSpine > lastSpineIndex;
+  if (!siblingCountsReady && chapterGroupEstimate.valid &&
+      chapterGroupEstimate.currentSpineIndex == currentSpineIndex &&
       chapterGroupEstimate.settingsSignature == signature) {
     return;
   }
 
+  if (chapterGroupEstimate.currentSpineIndex != currentSpineIndex ||
+      chapterGroupEstimate.settingsSignature != signature) {
+    nextChapterSiblingSpine = -1;
+    chapterSiblingCountChanged = false;
+    nextChapterBuildAttempted = false;
+  }
   ChapterGroupEstimateCache refreshed;
   refreshed.currentSpineIndex = currentSpineIndex;
   refreshed.firstSpineIndex = firstSpineIndex;
@@ -9943,7 +10005,8 @@ void EpubReaderActivity::refreshChapterGroupEstimate(const uint16_t viewportWidt
         readerRenderSpecForProfile(readerFontId, viewportWidth, viewportHeight, buildProfileForRenderMode(renderMode)));
     const uint64_t siblingImageUnits = loaded ? sibling.estimatedProtectedImageUnits() : 0;
     const uint64_t siblingNonImageUnits = loaded ? sibling.estimatedNonImageProjectionUnits() : 0;
-    if ((siblingImageUnits > 0 || siblingNonImageUnits > 0) && spineBytes > 0) {
+    // An empty but finalized sibling is a known zero pages, not a missing cache.
+    if (loaded && (!sibling.isPartial() || siblingImageUnits > 0 || siblingNonImageUnits > 0)) {
       refreshed.knownSiblingImageUnits += siblingImageUnits;
       refreshed.knownSiblingNonImageUnits += siblingNonImageUnits;
       refreshed.knownSiblingBytes += spineBytes;
@@ -9963,6 +10026,7 @@ void EpubReaderActivity::refreshChapterGroupEstimate(const uint16_t viewportWidt
   }
   refreshed.valid = true;
   chapterGroupEstimate = refreshed;
+  if (siblingCountsReady) chapterSiblingCountChanged = false;
   LOG_DBG(
       "ERS",
       "Chapter group estimate: spine=%d range=%d-%d known=%llu image/%llu text units/%lu bytes unknown=%u/%lu bytes",

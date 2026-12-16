@@ -32,11 +32,9 @@
 namespace {
 
 TEST(ParagraphIndentTest, DoesNotInventIndentWithoutSourceCss) {
-  GfxRenderer renderer;
-
   for (const bool extraParagraphSpacing : {false, true}) {
     ParsedText paragraph(extraParagraphSpacing);
-    EXPECT_EQ(paragraph.resolveFirstLineIndent(true, renderer, 0), 0);
+    EXPECT_EQ(paragraph.resolveFirstLineIndent(true, 480), 0);
   }
 }
 
@@ -749,12 +747,12 @@ TEST_F(ChapterHtmlSlimParserTest, InheritsBodyTextIndentAndPreservesExplicitPara
   const BlockStyle openingParagraph = parseParagraph("class_s4K-0");
   EXPECT_TRUE(openingParagraph.textIndentDefined);
   EXPECT_EQ(openingParagraph.textIndent, 0);
-  EXPECT_EQ(parser.currentTextBlock->resolveFirstLineIndent(true, renderer, 0), 0);
+  EXPECT_EQ(parser.currentTextBlock->resolveFirstLineIndent(true, parser.viewportWidth), 0);
 
   const BlockStyle followingParagraph = parseParagraph("class_s4P-0");
   EXPECT_TRUE(followingParagraph.textIndentDefined);
   EXPECT_EQ(followingParagraph.textIndent, 18);
-  EXPECT_EQ(parser.currentTextBlock->resolveFirstLineIndent(true, renderer, 0), 18);
+  EXPECT_EQ(parser.currentTextBlock->resolveFirstLineIndent(true, parser.viewportWidth), 18);
 
   ChapterHtmlSlimParser::endElement(&parser, "body");
 }
@@ -774,7 +772,7 @@ TEST_F(ChapterHtmlSlimParserTest, HtmlIndentFlowsThroughBodyAndBodyIndentOverrid
   const BlockStyle inheritedParagraph = parseParagraph("plain");
   EXPECT_TRUE(inheritedParagraph.textIndentDefined);
   EXPECT_EQ(inheritedParagraph.textIndent, 18);
-  EXPECT_EQ(parser.currentTextBlock->resolveFirstLineIndent(true, renderer, 0), 18);
+  EXPECT_EQ(parser.currentTextBlock->resolveFirstLineIndent(true, parser.viewportWidth), 18);
 
   ChapterHtmlSlimParser::endElement(&parser, "body");
   ChapterHtmlSlimParser::endElement(&parser, "html");
@@ -791,12 +789,12 @@ TEST_F(ChapterHtmlSlimParserTest, InheritsTextIndentFromDivAndKeepsParagraphOver
   const BlockStyle inheritedParagraph = parseParagraph("plain");
   EXPECT_TRUE(inheritedParagraph.textIndentDefined);
   EXPECT_EQ(inheritedParagraph.textIndent, 18);
-  EXPECT_EQ(parser.currentTextBlock->resolveFirstLineIndent(true, renderer, 0), 18);
+  EXPECT_EQ(parser.currentTextBlock->resolveFirstLineIndent(true, parser.viewportWidth), 18);
 
   const BlockStyle zeroParagraph = parseParagraph("zero");
   EXPECT_TRUE(zeroParagraph.textIndentDefined);
   EXPECT_EQ(zeroParagraph.textIndent, 0);
-  EXPECT_EQ(parser.currentTextBlock->resolveFirstLineIndent(true, renderer, 0), 0);
+  EXPECT_EQ(parser.currentTextBlock->resolveFirstLineIndent(true, parser.viewportWidth), 0);
 
   ChapterHtmlSlimParser::endElement(&parser, "div");
 }
@@ -812,17 +810,18 @@ TEST_F(ChapterHtmlSlimParserTest, BodyIndentRespectsSpacingAndForcedIndentSettin
   parser.currentTextBlock = std::make_unique<ParsedText>(true, false);
   const BlockStyle spacedParagraph = parseParagraph("plain");
   EXPECT_EQ(spacedParagraph.textIndent, 18);
-  EXPECT_EQ(parser.currentTextBlock->resolveFirstLineIndent(true, renderer, 0), 0);
+  EXPECT_EQ(parser.currentTextBlock->resolveFirstLineIndent(true, parser.viewportWidth), 0);
 
   parser.extraParagraphSpacing = false;
   const BlockStyle unspacedParagraph = parseParagraph("plain");
   EXPECT_EQ(unspacedParagraph.textIndent, 18);
-  EXPECT_EQ(parser.currentTextBlock->resolveFirstLineIndent(true, renderer, 0), 18);
+  EXPECT_EQ(parser.currentTextBlock->resolveFirstLineIndent(true, parser.viewportWidth), 18);
 
   parser.forceParagraphIndents = true;
   const BlockStyle forcedZeroParagraph = parseParagraph("zero");
   EXPECT_EQ(forcedZeroParagraph.textIndent, renderer.getFontAscenderSize(0));
-  EXPECT_EQ(parser.currentTextBlock->resolveFirstLineIndent(true, renderer, 0), renderer.getFontAscenderSize(0));
+  EXPECT_EQ(parser.currentTextBlock->resolveFirstLineIndent(true, parser.viewportWidth),
+            renderer.getFontAscenderSize(0));
 
   ChapterHtmlSlimParser::endElement(&parser, "body");
 }
@@ -836,7 +835,7 @@ TEST_F(ChapterHtmlSlimParserTest, RootIndentIsIgnoredWhenEmbeddedStyleIsOff) {
 
   const BlockStyle plainParagraph = parseParagraph("plain");
   EXPECT_FALSE(plainParagraph.textIndentDefined);
-  EXPECT_EQ(parser.currentTextBlock->resolveFirstLineIndent(true, renderer, 0), 0);
+  EXPECT_EQ(parser.currentTextBlock->resolveFirstLineIndent(true, parser.viewportWidth), 0);
 
   ChapterHtmlSlimParser::endElement(&parser, "body");
 }
@@ -1646,6 +1645,199 @@ TEST_F(ChapterHtmlSlimParserTest, ImageOnlyParagraphWithoutEmbeddedStylesKeepsRe
   parser.makePages();
   ASSERT_EQ(parser.currentPage->elements.size(), 1u);
   EXPECT_EQ(parser.currentPage->elements[0]->xPos, 0);
+}
+
+TEST_F(ChapterHtmlSlimParserTest, FloatedOrnamentPrecedesFirstLetterDropCap) {
+  ASSERT_TRUE(cssParser.processRuleBlockWithStyle("p::first-letter", CssParser::parseInlineStyle("initial-letter:2")));
+  epub.optimizerImageAvailable = true;
+  epub.optimizerImageWidth = 16;
+  epub.optimizerImageHeight = 12;
+  const XML_Char* img[] = {"src", "arrow.jpg", "style", "float:left", nullptr};
+  ChapterHtmlSlimParser::startElement(&parser, "p", nullptr);
+  ChapterHtmlSlimParser::startElement(&parser, "img", img);
+  ChapterHtmlSlimParser::endElement(&parser, "img");
+  ChapterHtmlSlimParser::characterData(&parser, "Opening words", 13);
+  parser.flushPartWordBuffer();
+  parser.makePages();
+  ASSERT_TRUE(parser.currentPage);
+  const auto& elements = parser.currentPage->elements;
+  ASSERT_GE(elements.size(), 3u);
+  ASSERT_EQ(elements[0]->getTag(), TAG_PageImage);
+  EXPECT_FALSE(static_cast<const PageImage&>(*elements[0]).isInlineImage());
+  ASSERT_EQ(elements[1]->getTag(), TAG_PageDropCap);
+  EXPECT_STREQ(static_cast<const PageDropCap&>(*elements[1]).getText(), "O");
+}
+
+TEST_F(ChapterHtmlSlimParserTest, OrnamentWidthUsesNestedContainerAndRestoresSiblingWidth) {
+  parser.viewportWidth = 240;
+  epub.optimizerImageAvailable = true;
+  epub.optimizerImageWidth = 200;
+  epub.optimizerImageHeight = 40;
+  const XML_Char* outer[] = {"style", "width:50%", nullptr};
+  const XML_Char* inner[] = {"style", "width:50%", nullptr};
+  const XML_Char* img[] = {"src", "arrow.jpg", "style", "display:block;width:100%", nullptr};
+  ChapterHtmlSlimParser::startElement(&parser, "div", outer);
+  ChapterHtmlSlimParser::startElement(&parser, "p", inner);
+  ChapterHtmlSlimParser::startElement(&parser, "img", img);
+  ChapterHtmlSlimParser::endElement(&parser, "img");
+  ChapterHtmlSlimParser::endElement(&parser, "p");
+  ChapterHtmlSlimParser::startElement(&parser, "img", img);
+  ChapterHtmlSlimParser::endElement(&parser, "img");
+  ASSERT_TRUE(parser.currentPage);
+  const auto& elements = parser.currentPage->elements;
+  ASSERT_EQ(elements.size(), 2u);
+  ASSERT_EQ(elements[0]->getTag(), TAG_PageImage);
+  ASSERT_EQ(elements[1]->getTag(), TAG_PageImage);
+  EXPECT_EQ(static_cast<const PageImage&>(*elements[0]).getImageBlock().getWidth(), 60);
+  EXPECT_EQ(static_cast<const PageImage&>(*elements[1]).getImageBlock().getWidth(), 120);
+}
+
+TEST_F(ChapterHtmlSlimParserTest, ImageOnlyLinkAfterBreakKeepsItsDestination) {
+  epub.optimizerImageAvailable = true;
+  epub.optimizerImageWidth = 16;
+  epub.optimizerImageHeight = 24;
+  const XML_Char* anchor[] = {"href", "#notes", nullptr};
+  const XML_Char* img[] = {"src", "arrow.jpg", "alt", "Notes", nullptr};
+  ChapterHtmlSlimParser::startElement(&parser, "p", nullptr);
+  ChapterHtmlSlimParser::startElement(&parser, "a", anchor);
+  ChapterHtmlSlimParser::startElement(&parser, "br", nullptr);
+  ChapterHtmlSlimParser::endElement(&parser, "br");
+  ChapterHtmlSlimParser::startElement(&parser, "img", img);
+  ChapterHtmlSlimParser::endElement(&parser, "img");
+  ChapterHtmlSlimParser::endElement(&parser, "a");
+  parser.makePages();
+  ASSERT_TRUE(parser.currentPage);
+  ASSERT_EQ(parser.currentPage->footnotes.size(), 1u);
+  EXPECT_STREQ(parser.currentPage->footnotes[0].href, "#notes");
+  ASSERT_EQ(parser.currentPage->elements.size(), 1u);
+  ASSERT_EQ(parser.currentPage->elements[0]->getTag(), TAG_PageImage);
+  const auto& image = static_cast<const PageImage&>(*parser.currentPage->elements[0]);
+  EXPECT_NE(image.getLinkId(), 0);
+  EXPECT_EQ(image.getLinkId(), parser.currentPage->footnotes[0].linkId);
+}
+
+TEST_F(ChapterHtmlSlimParserTest, BlockImageLinkEndsOnTheImagePage) {
+  parser.viewportHeight = 32;
+  epub.optimizerImageAvailable = true;
+  epub.optimizerImageWidth = 24;
+  epub.optimizerImageHeight = 32;
+  std::vector<std::unique_ptr<Page>> completed;
+  parser.completePageFn = [&](std::unique_ptr<Page> page, auto...) { completed.push_back(std::move(page)); };
+  const XML_Char* anchor[] = {"href", "#notes", nullptr};
+  const XML_Char* img[] = {"src", "art.jpg", "alt", "Notes", "style", "display:block", nullptr};
+  ChapterHtmlSlimParser::startElement(&parser, "p", nullptr);
+  ChapterHtmlSlimParser::startElement(&parser, "a", anchor);
+  ChapterHtmlSlimParser::startElement(&parser, "img", img);
+  ChapterHtmlSlimParser::endElement(&parser, "img");
+  ChapterHtmlSlimParser::endElement(&parser, "a");
+  ChapterHtmlSlimParser::characterData(&parser, "Plain", 5);
+  parser.flushPartWordBuffer();
+  parser.makePages();
+  ASSERT_EQ(completed.size(), 1u);
+  ASSERT_EQ(completed[0]->footnotes.size(), 1u);
+  EXPECT_STREQ(completed[0]->footnotes[0].href, "#notes");
+  ASSERT_TRUE(parser.currentPage);
+  EXPECT_TRUE(parser.currentPage->footnotes.empty());
+}
+
+TEST_F(ChapterHtmlSlimParserTest, WideFirstOrnamentFitsIndentedLine) {
+  renderer.textAdvancePerChar = 4;
+  parser.viewportWidth = 100;
+  epub.optimizerImageAvailable = true;
+  epub.optimizerImageWidth = 99;
+  epub.optimizerImageHeight = 12;
+  const XML_Char* para[] = {"style", "text-indent:12px;text-align:left", nullptr};
+  const XML_Char* img[] = {"src", "arrow.jpg", "style", "display:inline", nullptr};
+  ChapterHtmlSlimParser::startElement(&parser, "p", para);
+  ChapterHtmlSlimParser::startElement(&parser, "img", img);
+  ChapterHtmlSlimParser::endElement(&parser, "img");
+  ChapterHtmlSlimParser::characterData(&parser, " body", 5);
+  parser.flushPartWordBuffer();
+  parser.makePages();
+  ASSERT_TRUE(parser.currentPage);
+  ASSERT_GE(parser.currentPage->elements.size(), 1u);
+  const auto& image = *parser.currentPage->elements[0];
+  ASSERT_EQ(image.getTag(), TAG_PageImage);
+  EXPECT_EQ(image.xPos, 0);
+}
+
+TEST_F(ChapterHtmlSlimParserTest, BlockOrnamentClearsPrecedingCompressedText) {
+  parser.lineCompression = 0.75f;
+  epub.optimizerImageAvailable = true;
+  epub.optimizerImageWidth = 16;
+  epub.optimizerImageHeight = 16;
+  const XML_Char* img[] = {"src", "art.jpg", "style", "display:block", nullptr};
+  ChapterHtmlSlimParser::startElement(&parser, "p", nullptr);
+  ChapterHtmlSlimParser::characterData(&parser, "First", 5);
+  ChapterHtmlSlimParser::endElement(&parser, "p");
+  ChapterHtmlSlimParser::startElement(&parser, "img", img);
+  ASSERT_TRUE(parser.currentPage);
+  const auto& elements = parser.currentPage->elements;
+  ASSERT_EQ(elements.size(), 2u);
+  ASSERT_EQ(elements.back()->getTag(), TAG_PageImage);
+  EXPECT_GE(elements.back()->yPos, elements.front()->yPos + renderer.getLineHeight(parser.fontId));
+}
+
+TEST_F(ChapterHtmlSlimParserTest, FirstLineWithLargeTopMarginFitsOnFirstPage) {
+  parser.lineCompression = 0.75f;
+  parser.viewportHeight = 32;
+  const XML_Char* para[] = {"style", "margin-top:24px", nullptr};
+  ChapterHtmlSlimParser::startElement(&parser, "p", para);
+  ChapterHtmlSlimParser::characterData(&parser, "First", 5);
+  parser.flushPartWordBuffer();
+  parser.makePages();
+  ASSERT_EQ(parser.completedPageCount, 0);
+  ASSERT_TRUE(parser.currentPage);
+  ASSERT_EQ(parser.currentPage->elements.size(), 1u);
+  EXPECT_EQ(parser.currentPage->elements[0]->yPos, parser.viewportHeight - renderer.getLineHeight(parser.fontId));
+}
+
+TEST_F(ChapterHtmlSlimParserTest, TextBesideOrnamentFitsAbovePageFooter) {
+  parser.lineCompression = 0.75f;
+  parser.viewportHeight = 32;
+  epub.optimizerImageAvailable = true;
+  epub.optimizerImageWidth = 16;
+  epub.optimizerImageHeight = 16;
+  std::vector<std::unique_ptr<Page>> completed;
+  parser.completePageFn = [&](std::unique_ptr<Page> page, auto...) { completed.push_back(std::move(page)); };
+  const XML_Char* para[] = {"style", "margin-bottom:4px", nullptr};
+  const XML_Char* img[] = {"src", "art.jpg", "style", "display:inline", nullptr};
+  ChapterHtmlSlimParser::startElement(&parser, "p", para);
+  ChapterHtmlSlimParser::characterData(&parser, "First", 5);
+  ChapterHtmlSlimParser::endElement(&parser, "p");
+  ChapterHtmlSlimParser::startElement(&parser, "p", nullptr);
+  ChapterHtmlSlimParser::startElement(&parser, "img", img);
+  ChapterHtmlSlimParser::endElement(&parser, "img");
+  ChapterHtmlSlimParser::characterData(&parser, "Next", 4);
+  parser.flushPartWordBuffer();
+  parser.makePages();
+  ASSERT_EQ(completed.size(), 1u);
+  ASSERT_TRUE(parser.currentPage);
+  const auto& elements = parser.currentPage->elements;
+  ASSERT_EQ(elements.size(), 2u);
+  EXPECT_LE(elements[0]->yPos + renderer.getLineHeight(parser.fontId), parser.viewportHeight);
+}
+
+TEST_F(ChapterHtmlSlimParserTest, OrnamentClearsPrecedingCompressedText) {
+  parser.lineCompression = 0.75f;
+  epub.optimizerImageAvailable = true;
+  epub.optimizerImageWidth = 16;
+  epub.optimizerImageHeight = 30;
+  const XML_Char* img[] = {"src", "arrow.jpg", "style", "display:inline", nullptr};
+  ChapterHtmlSlimParser::startElement(&parser, "p", nullptr);
+  ChapterHtmlSlimParser::characterData(&parser, "First", 5);
+  ChapterHtmlSlimParser::endElement(&parser, "p");
+  ChapterHtmlSlimParser::startElement(&parser, "p", nullptr);
+  ChapterHtmlSlimParser::startElement(&parser, "img", img);
+  ChapterHtmlSlimParser::endElement(&parser, "img");
+  ChapterHtmlSlimParser::characterData(&parser, "Next", 4);
+  parser.flushPartWordBuffer();
+  parser.makePages();
+  ASSERT_TRUE(parser.currentPage);
+  const auto& elements = parser.currentPage->elements;
+  ASSERT_EQ(elements.size(), 3u);
+  ASSERT_EQ(elements.back()->getTag(), TAG_PageImage);
+  EXPECT_GE(elements.back()->yPos, elements.front()->yPos + renderer.getLineHeight(parser.fontId));
 }
 
 TEST_F(ChapterHtmlSlimParserTest, PlacesSmallImageInsideTextLine) {
@@ -4288,12 +4480,35 @@ TEST_F(ChapterHtmlSlimParserTest, RemovedByteOrderMarkRetainsItsSourceCharacter)
   EXPECT_EQ(parser.currentTextBlock->sourceLengthAt(0, 6), 7U);
 }
 
+TEST_F(ChapterHtmlSlimParserTest, LowercaseSigmaContinuesOnlyInsideTheSameCompactCell) {
+  parser.currentCompactTable = std::make_unique<CompactTableLayout>(renderer, 0, 480, 800, 16, 6, BlockStyle{});
+  auto& table = *parser.currentCompactTable;
+  ASSERT_TRUE(table.valid());
+  // The parser fixture stubs appendWord. Seed its already-flushed first fragment.
+  table.cellActive_ = true;
+  table.cellCount_ = 1;
+  table.tokenCount_ = 1;
+  std::strcpy(table.buffer_.get(), "ος");
+  parser.effectiveTextTransform = CssTextTransform::Lowercase;
+  parser.pendingFinalSigma = true;
+  parser.nextWordContinues = true;
+  std::strcpy(parser.partWordBuffer(), "Α");
+  parser.partWordBufferIndex = 2;
+  parser.flushPartWordBuffer();
+  EXPECT_STREQ(table.lastWordForCase(), "οσ");
+  table.cells_[0].firstToken = table.tokenCount_;
+  EXPECT_EQ(table.lastWordForCase(), nullptr);
+}
+
 TEST_F(ChapterHtmlSlimParserTest, TextTransformInheritsAndPreservesInlineWordBoundaries) {
   constexpr auto fixture = R"EPUB(<html><body>
   <div class="cap"><p>“chapter&#160;one&#8239;two <span style="text-transform: none">foo</span>bar</p>
   <p style="white-space: pre">next sentence</p></div>
   <p style="text-transform: uppercase">Dungeon café ελλάδα ґ європа</p>
   <p style="text-transform: lowercase">CAFÉ ΈΝΑ Ґ ЄВРОПА</p>
+  <p style="text-transform: lowercase">İSTANBUL ΟΣ, ΣΟΣ Σ ΟΣΑ</p>
+  <p style="text-transform: lowercase">ΟΣ<b>Α</b> Ο<i>Σ</i> ος<b>Α</b></p>
+  <p style="text-transform: lowercase">ΟΣ&#xAD;Α Ο&#xAD;Σ ΟΣ&#xAD;<b>Α</b></p>
   </body></html>)EPUB";
   cssParser.rulesBySelector_[".cap"] = CssParser::parseInlineStyle("text-transform: capitalize");
   renderer.textAdvancePerChar = 4;
@@ -4314,5 +4529,8 @@ TEST_F(ChapterHtmlSlimParserTest, TextTransformInheritsAndPreservesInlineWordBou
                        {"Next", " ", "Sentence"},
                        {"DUNGEON", "CAFÉ", "ΕΛΛΆΔΑ", "Ґ", "ЄВРОПА"},
                        {"café", "ένα", "ґ", "європа"},
+                       {"istanbul", "ος,", "σος", "σ", "οσα"},
+                       {"οσ", "α", "ο", "ς", "ος", "α"},
+                       {"οσα", "ος", "οσ", "α"},
                    }));
 }

@@ -3311,6 +3311,14 @@ bool GfxRenderer::canUpdateGrayscaleWindow() const {
 #endif
 }
 
+bool GfxRenderer::supportsBoundedMonochromeWindow() const {
+#ifdef SIMULATOR
+  return false;
+#else
+  return !fadingFix && display.supportsBoundedMonochromeWindow();
+#endif
+}
+
 bool GfxRenderer::displayWindow(const int x, const int y, const int width, const int height,
                                 const bool preserveGrayscale) const {
   if (!frameBuffer) return false;
