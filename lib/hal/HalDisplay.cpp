@@ -141,7 +141,11 @@ void HalDisplay::displayWindow(uint16_t x, uint16_t y, uint16_t width, uint16_t 
 
 bool HalDisplay::supportsBoundedMonochromeWindow() const {
   const auto* controller = getControllerName();
-  return !gpio.deviceIsX3() && !isInverted() && controller && std::strcmp(controller, "UC8279") == 0;
+  if (gpio.deviceIsX3() || isInverted() || !controller) return false;
+  // EEGO A4's UC8279C variant holds unchanged pixels across a windowed update
+  // the same way UC8279 does; the driver already implements displayWindow().
+  return std::strcmp(controller, "UC8279") == 0 ||
+         BoardConfig::ACTIVE.displayController == BoardConfig::DisplayController::UC8279C;
 }
 
 bool HalDisplay::canUpdateGrayscaleWindow() const { return einkDisplay.canUpdateGrayscaleWindow(); }
@@ -362,3 +366,11 @@ void HalDisplay::controllerIdle() {
   einkDisplay.controllerIdle();
 #endif
 }
+
+#if FREEINK_DEVICE_EEGO_A4
+uint8_t HalDisplay::calibrateVcom() {
+  rejectPlainUiBaseline();
+  HalSpiBus::Lock spiLock;
+  return einkDisplay.calibrateVcom();
+}
+#endif
