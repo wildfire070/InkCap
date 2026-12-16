@@ -853,8 +853,7 @@ void XtcReaderActivity::setBookCompleted(const bool isCompleted) {
     return;
   }
 
-  stats.isCompleted = isCompleted;
-  stats.ensureFinishedDate();
+  stats.setCompleted(isCompleted);
 
   const bool saved = stats.save(xtc->getCachePath());
   if (saved) pendingSync.mark(xtc->getPath(), SyncPending::STATS_BIT);
