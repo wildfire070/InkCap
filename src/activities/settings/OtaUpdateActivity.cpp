@@ -1,5 +1,6 @@
 #include "OtaUpdateActivity.h"
 
+#include <BoardConfig.h>
 #include <GfxRenderer.h>
 #include <I18n.h>
 #include <WiFi.h>
@@ -142,11 +143,14 @@ void OtaUpdateActivity::render(RenderLock&&) {
   float updaterProgress = 0;
   if (state == UPDATE_IN_PROGRESS && updater.getTotalSize() > 0) {
     updaterProgress = static_cast<float>(updater.getProcessedSize()) / static_cast<float>(updater.getTotalSize());
-    // Only update every 2% at the most
-    if (static_cast<int>(updaterProgress * 50) == lastUpdaterPercentage / 2) {
+    // EEGO A4: each of these repaints is a full-panel refresh, so step wider
+    // to cut how many fire during a long update.
+    const int step = BoardConfig::isEegoA4() ? 10 : 2;
+    const int percent = static_cast<int>(updaterProgress * 100);
+    if (percent / step == lastUpdaterPercentage / step) {
       return;
     }
-    lastUpdaterPercentage = static_cast<int>(updaterProgress * 100);
+    lastUpdaterPercentage = percent;
   }
 
   if (state == CHECKING_FOR_UPDATE) {

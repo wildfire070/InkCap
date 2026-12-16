@@ -6,6 +6,7 @@
 #include <HalScalableFont.h>
 #endif
 
+#include <BoardConfig.h>
 #include <CrossInkHalFrontlight.h>
 #include <Epub.h>
 #include <FontCacheManager.h>
@@ -686,13 +687,18 @@ void ActivityManager::processPendingActivities() {
         afterReturnOwner = nullptr;
       }
 
+      // EEGO A4: a missing/invalid book can pop the reader before it ever
+      // paints over the boot splash; force a clean refresh when that happens.
+      const bool cleanHome =
+          BoardConfig::isEegoA4() && stackActivities.empty() && currentActivity->isReaderActivity();
+
       // Destroy the current activity
       exitActivity(lock);
       pendingAction = PendingAction::None;
 
       if (stackActivities.empty()) {
         lock.unlock();  // goHome may acquire its own lock
-        goHome();
+        goHome(HomeMenuItem::NONE, cleanHome ? HalDisplay::FULL_REFRESH : HalDisplay::FAST_REFRESH);
         continue;  // Will launch goHome immediately
 
       } else {
@@ -1323,7 +1329,11 @@ void ActivityManager::goHome(HomeMenuItem initialMenuItem, const HalDisplay::Ref
       initialMenuItem = HomeMenuItem::SETTINGS_MENU;
     }
   }
-  replaceActivity(std::make_unique<HomeActivity>(renderer, mappedInput, initialMenuItem, initialRefreshMode,
+  // EEGO A4: after a gray reader page, a fast refresh leaves it ghosting in
+  // Home's dithered areas.
+  const HalDisplay::RefreshMode refreshMode =
+      (BoardConfig::isEegoA4() && isReaderActivity()) ? HalDisplay::FULL_REFRESH : initialRefreshMode;
+  replaceActivity(std::make_unique<HomeActivity>(renderer, mappedInput, initialMenuItem, refreshMode,
                                                  std::move(initialBookPath)));
 }
 void ActivityManager::goToCrashReport() { replaceActivity(std::make_unique<CrashActivity>(renderer, mappedInput)); }
