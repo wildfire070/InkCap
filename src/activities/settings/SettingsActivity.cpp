@@ -1573,6 +1573,22 @@ void SettingsActivity::toggleCurrentSetting() {
         });
         break;
       }
+      case SettingAction::CalibrateDisplay:
+        startActivityForResult(
+            std::make_unique<ConfirmationActivity>(renderer, mappedInput, tr(STR_CALIBRATE_DISPLAY),
+                                                   tr(STR_CALIBRATE_DISPLAY_CONFIRM)),
+            [this](const ActivityResult& result) {
+              if (!result.isCancelled) {
+#if FREEINK_DEVICE_EEGO_A4
+                RenderLock lock(*this);
+                GUI.drawPopup(renderer, tr(STR_CALIBRATING_DISPLAY));
+                const uint8_t vcom = display.calibrateVcom();
+                LOG_INF("SET", "EEGO A4 VCOM calibration complete: 0x%02X", vcom);
+#endif
+              }
+              requestUpdate();
+            });
+        break;
       case SettingAction::ReleaseNotes: {
         auto notes =
             makeUniqueNoThrow<ReleaseNotesActivity>(renderer, mappedInput, ReleaseNotesActivity::Mode::FromSettings);
