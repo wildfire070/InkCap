@@ -1287,7 +1287,9 @@ TEST_F(SectionPersistenceTest, RejectsPreviousCompleteAndSuspendedLayoutVersions
     auto bytes = Storage.bytes(harness.section.filePath);
     ASSERT_GT(bytes.size(), sizeof(uint32_t));
     for (const auto version :
-         {uint8_t{133}, uint8_t{0x86}, uint8_t{0xA0}, partial ? kPreCaseFixPartialVersion : kPreCaseFixFullVersion,
+         {kPreOrnamentFullVersion, uint8_t{0x86},  // 0x86: never a real complete version; used
+                                                    // transiently as a partial stamp during ornament-fix testing
+          kPreOrnamentPartialVersion, partial ? kPreBookmarkCorrectionPartialVersion : kPreBookmarkCorrectionFullVersion,
           partial ? kPreDashPunctuationPartialVersion : kPreDashPunctuationFullVersion}) {
       bytes[sizeof(uint32_t)] = version;
       Storage.put(harness.section.filePath, bytes);
