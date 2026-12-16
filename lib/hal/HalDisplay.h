@@ -99,6 +99,11 @@ class HalDisplay {
   void deepSleep();
   // Caller holds RenderLock; parks the controller without changing device sleep or frontlight.
   void controllerIdle();
+#if FREEINK_DEVICE_EEGO_A4
+  // EEGO A4 only: measures the panel's VCOM value (median of saved readings)
+  // and persists it for future refreshes. Several seconds, several flashes.
+  uint8_t calibrateVcom();
+#endif
 
   // Access to frame buffer
   uint8_t* getFrameBuffer() const;
