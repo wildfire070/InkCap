@@ -40,11 +40,11 @@ SOURCE_PATH = INPUT_MANAGER_DIR / "src" / "InputManager.cpp"
 
 HEADER_PUBLIC_MARKER = "// InkCap: deferTouch -- see beginTouchBus()."
 HEADER_PUBLIC_ORIGINAL = """  InputManager();
+  ~InputManager();
   void begin();
-  // A4: stop touch and release the shared I2C bus after all other bus users finish.
-  bool prepareForDeepSleep();
 """
 HEADER_PUBLIC_PATCHED = f"""  InputManager();
+  ~InputManager();
   {HEADER_PUBLIC_MARKER}
   // deferTouch: configure the buttons only; the caller runs beginTouch() itself
   // later (e.g. once the first screen is painting), so a controller's fixed
@@ -57,8 +57,6 @@ HEADER_PUBLIC_PATCHED = f"""  InputManager();
   // Picco) and switch its power rail on. No waits. begin(deferTouch = true) runs
   // this so a deferred beginTouch() leaves nothing else without a bus.
   void beginTouchBus();
-  // A4: stop touch and release the shared I2C bus after all other bus users finish.
-  bool prepareForDeepSleep();
 """
 
 HEADER_PRIVATE_MARKER = "// InkCap: beginTouch() moved public, for deferTouch callers."
@@ -85,6 +83,9 @@ BEGIN_FN_ORIGINAL = """void InputManager::begin() {
 #endif
 #if FREEINK_DEVICE_METALIO_EINK4
   if (BoardConfig::isMetalioEInk4()) freeink::metalio::ensureBooted(METALIO_BOOT_WAIT_MS);
+#endif
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+  if (BoardConfig::isMetalioEInk4Plus()) freeink::metalioplus::ensureBooted(METALIO_BOOT_WAIT_MS);
 #endif
   if (hasToggleSwitch()) {
     pinMode(BoardConfig::ACTIVE.input.toggleSwitch, INPUT_PULLUP);
@@ -143,6 +144,9 @@ void InputManager::begin(const bool deferTouch) {{
 #endif
 #if FREEINK_DEVICE_METALIO_EINK4
   if (BoardConfig::isMetalioEInk4()) freeink::metalio::ensureBooted(METALIO_BOOT_WAIT_MS);
+#endif
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+  if (BoardConfig::isMetalioEInk4Plus()) freeink::metalioplus::ensureBooted(METALIO_BOOT_WAIT_MS);
 #endif
   if (hasToggleSwitch()) {{
     pinMode(BoardConfig::ACTIVE.input.toggleSwitch, INPUT_PULLUP);
