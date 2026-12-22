@@ -1,4 +1,5 @@
 #pragma once
+#include <BoardConfig.h>
 #include <Epub.h>
 #include <Epub/FootnoteEntry.h>
 #include <Epub/Section.h>
@@ -86,7 +87,6 @@ class EpubReaderActivity final : public Activity {
   // reference (inside and outside this file) keeps compiling unchanged.
   using ReaderSettingsSnapshot = ReaderSettingsIO::ReaderSettingsSnapshot;
   using BookReaderSettingsData = ReaderSettingsIO::BookReaderSettingsData;
-
 
  private:
   ReaderUtils::DeferredGrayscalePlanes deferredGrayscalePlanes;
@@ -197,6 +197,29 @@ class EpubReaderActivity final : public Activity {
   int idlePrewarmSpine = -1;
   int idlePrewarmPage = -1;
   int idlePrewarmFontId = 0;
+
+  // The page a turn is most likely to land on, rendered into PSRAM while the
+  // panel runs the current turn's waveform. Trusted only by the render that
+  // directly follows a page turn, so anything else that repaints the page
+  // (menus, clippings, settings) drops it.
+  struct PagePrerender {
+    HeapByteBuffer bw;
+    size_t planeBytes = 0;
+    bool valid = false;
+    int page = -1;
+    uint16_t pageCount = 0;  // highlights saved without text offsets match on the chapter's page count
+  };
+  PagePrerender pagePrerender;
+  // Boards whose panel driver can leave the turn's waveform time free; false
+  // folds the prerender code out of the build.
+  static constexpr bool PRERENDER_BUILT = FREEINK_DEVICE_EEGO_A4 || FREEINK_DEVICE_X4PRO || FREEINK_DEVICE_X4CLASSIC;
+  // Direction (+1 or -1) of the page turn that the next render follows; 0 for
+  // any other repaint, such as a jump. A turn into another chapter reloads the
+  // chapter, so only a turn inside the chapter can use the prerendered page.
+  int8_t pendingTurnDirection = 0;
+  bool ensurePrerenderBuffer(size_t planeBytes);
+  void prerenderAdjacentPage(int fontId, int marginLeft, int marginTop, int marginRight, int marginBottom,
+                             int direction, uint8_t* lsb, uint8_t* msb);
   bool paceSampleWarmupPending = true;
   uint32_t sessionStartPaceMillis = 0;
   uint16_t sessionStartPaceSampleCount = 0;
@@ -518,7 +541,8 @@ class EpubReaderActivity final : public Activity {
                       int orientedMarginBottom, int orientedMarginLeft, bool updatePanel);
   bool ensureGrayscaleStripScratch();
   void releaseGrayscaleStripScratch(bool force = false);
-  void drawClippingHighlights(const Page& page, int fontId, int orientedMarginTop, int orientedMarginLeft) const;
+  void drawClippingHighlights(const Page& page, int fontId, int orientedMarginTop, int orientedMarginLeft,
+                              int pageIndex = -1) const;
   void renderStatusBar(bool onlyChapterCountBars = false) const;
   void refreshChapterCountStatusBars();
   int lastPresentedSpine = -1;
