@@ -1024,9 +1024,8 @@ static void renderCharSmallCaps(const GfxRenderer& renderer, GfxRenderer::Render
 // adequate at the modest factors (~0.6x-2x) block-level CSS font-size uses.
 // No cross-family glyph fallback, matching renderCharSmallCaps's own scope.
 static void renderCharAtScale(const GfxRenderer& renderer, GfxRenderer::RenderMode renderMode,
-                              const EpdFontFamily& fontFamily, const uint32_t cp, const int cursorX,
-                              const int cursorY, const bool pixelState, const EpdFontFamily::Style style,
-                              const float scale) {
+                              const EpdFontFamily& fontFamily, const uint32_t cp, const int cursorX, const int cursorY,
+                              const bool pixelState, const EpdFontFamily::Style style, const float scale) {
   if (renderer.grayPlanesAreAbsolute()) renderMode = GfxRenderer::BW;
   EpdGlyph decoded;
   const auto resolved = fontFamily.getGlyphData(decoded, cp, style);
@@ -1608,7 +1607,7 @@ void GfxRenderer::drawOrMeasureText(const int fontId, const int x, const int y, 
   const auto size = bitmapTextSize(fontId);
   const int resolvedFontId = size.sourceId;
   const int yPos = y + (scale == 1.0f ? getFontAscenderSize(resolvedFontId)
-                                       : static_cast<int>(std::lround(getFontAscenderSize(resolvedFontId) * scale)));
+                                      : static_cast<int>(std::lround(getFontAscenderSize(resolvedFontId) * scale)));
   int lastBaseX = x;
   int lastBaseLeft = 0;
   int lastBaseWidth = 0;
@@ -4076,6 +4075,11 @@ void GfxRenderer::displayGrayBuffer(const bool turnOffScreen) const {
   language_benchmark::DisplayScope timing;
 #endif
   display.displayGrayBuffer(fadingFix || turnOffScreen);
+  absoluteGrayPlanes = false;
+}
+
+void GfxRenderer::displayGrayBuffer(void (*idleWork)(void* ctx), void* ctx) const {
+  display.displayGrayBuffer(fadingFix, idleWork, ctx);
   absoluteGrayPlanes = false;
 }
 
