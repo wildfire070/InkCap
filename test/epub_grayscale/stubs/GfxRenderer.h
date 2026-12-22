@@ -112,6 +112,12 @@ class GfxRenderer {
     events.push_back("gray");
     absolute = false;
   }
+  void displayGrayBuffer(void (*idleWork)(void* ctx), void* ctx) {
+    assert(!active);
+    events.push_back("gray");
+    absolute = false;
+    if (idleWork) idleWork(ctx);
+  }
   void cleanupGrayscaleWithFrameBuffer() {
     assert(mode == BW && !active);
     events.push_back("cleanup");

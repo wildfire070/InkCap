@@ -45,6 +45,11 @@ constexpr uint32_t EPUB_INLINE_IMAGE_SD_FONT_RELEASE_MIN_FREE = 120U * 1024U;
 constexpr uint32_t EPUB_INLINE_IMAGE_SD_FONT_RELEASE_MIN_MAX_ALLOC = 80U * 1024U;
 constexpr uint32_t OPTIONAL_EPUB_REBUILD_MIN_FREE = 96U * 1024U;
 constexpr uint32_t OPTIONAL_EPUB_REBUILD_MIN_MAX_ALLOC = 48U * 1024U;
+// Prerendering the adjacent page during a turn's refresh: a page load, a glyph
+// prewarm scan, and three plane renders. Optional background work; skip it
+// rather than risk starving the turn that is already in flight.
+constexpr uint32_t PAGE_PRERENDER_MIN_FREE = 64U * 1024U;
+constexpr uint32_t PAGE_PRERENDER_MIN_MAX_ALLOC = 32U * 1024U;
 constexpr uint32_t OPTIONAL_EPUB_PREFETCH_AFTER_SD_FONT_RELEASE_MIN_FREE = 88U * 1024U;
 // Initial C3 guard for switching to a different dictionary .cpfont. Both total
 // free heap and contiguous maxAlloc matter because font metadata and prewarm
