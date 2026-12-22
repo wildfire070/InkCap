@@ -9434,7 +9434,12 @@ void EpubReaderActivity::prerenderAdjacentPage(const int fontId, const int margi
 
 void EpubReaderActivity::drawClippingHighlights(const Page& page, const int fontId, const int orientedMarginTop,
                                                 const int orientedMarginLeft, const int pageIndex) const {
-  if (!section || !CLIPPINGS.hasClippings() || renderer.getRenderMode() != GfxRenderer::BW) {
+  // Every caller composes into a full-height target (the live frame, or a
+  // whole-page strip/plane) -- drawPixel() itself clips any that is not, so
+  // this never draws outside the real page. Runs in every render mode so a
+  // highlight still shows once the grayscale AA pass is the one that draws
+  // the page, not only on a plain B/W render.
+  if (!section || !CLIPPINGS.hasClippings()) {
     return;
   }
 
