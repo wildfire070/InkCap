@@ -424,11 +424,3 @@ void HalDisplay::controllerIdle() {
   einkDisplay.controllerIdle();
 #endif
 }
-
-#if FREEINK_DEVICE_EEGO_A4
-uint8_t HalDisplay::calibrateVcom() {
-  rejectPlainUiBaseline();
-  HalSpiBus::Lock spiLock;
-  return einkDisplay.calibrateVcom();
-}
-#endif
