@@ -31,6 +31,9 @@
 
 #include "FontCacheManager.h"
 #include "GlyphBitmap.h"
+#if defined(ARDUINO) || defined(ESP_PLATFORM) || defined(CROSSINK_ACCELERATED_IMAGES)
+#include "ImagePackedWriter.h"
+#endif
 #include "ScaledGlyphBitmap.h"
 
 namespace {
@@ -499,6 +502,13 @@ void GfxRenderer::insertFont(const int fontId, EpdFontFamily font) {
 #endif
 }
 
+bool GfxRenderer::publisherGlyphFallbackMatches(const int fontId, const int fallbackId) const {
+  const auto font = fontMap.find(fontId);
+  const auto fallback = fontMap.find(fallbackId);
+  return font != fontMap.end() && font->second.publisherGlyphFallbackMatches(
+                                      fallback != fontMap.end() && fallback != font ? &fallback->second : nullptr);
+}
+
 void GfxRenderer::setPublisherGlyphFallback(const int fontId, const int fallbackId) {
   const auto font = fontMap.find(fontId);
   if (font == fontMap.end()) return;
@@ -536,7 +546,22 @@ GfxRenderer::BitmapTextSize GfxRenderer::bitmapTextSize(const int fontId) const 
 }
 #endif
 
+void GfxRenderer::prepareFilenameText(const int fontId, const char* text, const EpdFontFamily::Style style,
+                                      const uint32_t cp) const {
+#if CROSSINK_SCALABLE_FONTS
+  if (filenameFontPrepare_) filenameFontPrepare_(*filenameFontOwner_, fontId, text, cp, style);
+#else
+  (void)fontId;
+  (void)text;
+  (void)style;
+  (void)cp;
+#endif
+}
+
 int GfxRenderer::filenameFontId(const int primaryFontId) const {
+#if CROSSINK_SCALABLE_FONTS
+  ScalableFontAccess access;
+#endif
   const auto it = filenameFontMap_.find(primaryFontId);
   return it == filenameFontMap_.end() ? primaryFontId : it->second;
 }
@@ -975,16 +1000,24 @@ static void renderCharSmallCaps(const GfxRenderer& renderer, GfxRenderer::Render
       for (int dstX = 0; dstX < dstW; dstX++) {
         const int srcX = dstX * 4 / 3;
         const int srcXEnd = scaled75SourceEnd(dstX, srcW);
-        uint8_t maxRaw = 0;
+        // A 3/4-scale pixel spans four thirds of a source pixel on
+        // each axis. Weight samples by their exact overlap; out-of-glyph
+        // coverage in the rounded-up edge pixels is transparent.
+        unsigned coverage = 0;
         for (int sampleY = srcY; sampleY < srcYEnd; sampleY++) {
+          const int weightY = std::min(4 * (dstY + 1), 3 * (sampleY + 1)) - std::max(4 * dstY, 3 * sampleY);
           for (int sampleX = srcX; sampleX < srcXEnd; sampleX++) {
+            const int weightX = std::min(4 * (dstX + 1), 3 * (sampleX + 1)) - std::max(4 * dstX, 3 * sampleX);
             const int pos = sampleY * srcW + sampleX;
             const uint8_t byte = bitmap[pos >> 2];
             const uint8_t raw = (byte >> ((3 - (pos & 3)) * 2)) & 0x3;
-            if (raw > maxRaw) maxRaw = raw;
+            coverage += raw * weightX * weightY;
           }
         }
-        draw2BitFontPixel(renderer, renderMode, baseX + dstX, baseY + dstY, maxRaw, pixelState);
+        // Keep the lightest shade for any ink so the monochrome base still
+        // covers the same pixels, even when the average rounds to zero.
+        const uint8_t raw = coverage ? std::max(1u, (coverage + 8u) / 16u) : 0;
+        draw2BitFontPixel(renderer, renderMode, baseX + dstX, baseY + dstY, raw, pixelState);
       }
     }
   } else {
@@ -1451,6 +1484,7 @@ int GfxRenderer::getTextWidth(const int fontId, const char* text, const EpdFontF
     return 0;
   }
 
+  prepareFilenameText(fontId, text, style);
   const auto size = bitmapTextSize(fontId);
   const int resolvedFontId = size.sourceId;
   const auto sdIt = sdCardFonts_.find(resolvedFontId);
@@ -1549,6 +1583,7 @@ GfxRenderer::TextVerticalBounds GfxRenderer::getTextVerticalBounds(const int fon
 #if CROSSINK_SCALABLE_FONTS
   ScalableFontAccess access;
 #endif
+  prepareFilenameText(fontId, text, style);
   const auto sd = sdCardFonts_.find(bitmapTextSize(fontId).sourceId);
   SdCardFont::MetricsScope metrics(sd == sdCardFonts_.end() ? nullptr : sd->second);
   if (style == EpdFontFamily::REGULAR) {
@@ -1604,6 +1639,7 @@ void GfxRenderer::drawOrMeasureText(const int fontId, const int x, const int y, 
     return;
   }
 
+  prepareFilenameText(fontId, text, style);
   const auto size = bitmapTextSize(fontId);
   const int resolvedFontId = size.sourceId;
   const int yPos = y + (scale == 1.0f ? getFontAscenderSize(resolvedFontId)
@@ -2583,6 +2619,25 @@ bool GfxRenderer::drawBitmap(const Bitmap& bitmap, const int x, const int y, con
   auto* outputRow = bitmapScratchOutputRow_;
   auto* rowBytes = bitmapScratchRowBytes_;
 
+#if defined(CROSSINK_ACCELERATED_IMAGES) && CROSSINK_ACCELERATED_IMAGES
+  // Keep BW white pixels transparent, while absolute gray must still write
+  // white into both planes. Scaled/cropped logic stays in the original loop.
+  const auto target =
+      glyphTarget(*this, {x - cropPixX, 0, 1, 0, 0, 1}, orientation, panelWidth, panelHeight, panelWidthBytes);
+  bool canPack = !isScaled && !monochromeMask && cropPixX >= 0 && cropPixY >= 0;
+#if defined(BOARD_HAS_PSRAM) || (defined(FREEINK_FB_PSRAM) && FREEINK_FB_PSRAM) || defined(CROSSINK_MEMORY_TEST)
+  canPack = canPack && !grayPairMsb_;
+#endif
+  const int imageX = x - cropPixX;
+  const int left = textClipActive_ ? std::max(0, textClipLeft_) : 0;
+  const int right = textClipActive_ ? std::min(getScreenWidth(), textClipRight_) : getScreenWidth();
+  const int top = textClipActive_ ? std::max(0, textClipTop_) : 0;
+  const int bottom = textClipActive_ ? std::min(getScreenHeight(), textClipBottom_) : getScreenHeight();
+  imagePacked::Writer packed(target, bitmap.getWidth(), std::max(cropPixX, left - imageX),
+                             std::min(bitmap.getWidth() - cropPixX, right - imageX), top, bottom,
+                             glyphPlane(renderMode), absoluteGrayPlanes, renderMode == BW, canPack);
+#endif
+
   for (int bmpY = 0; bmpY < (bitmap.getHeight() - cropPixY); bmpY++) {
     // The BMP's (0, 0) is the bottom-left corner (if the height is positive, top-left if negative).
     // Screen's (0, 0) is the top-left corner.
@@ -2606,6 +2661,9 @@ bool GfxRenderer::drawBitmap(const Bitmap& bitmap, const int x, const int y, con
       continue;
     }
 
+#if defined(CROSSINK_ACCELERATED_IMAGES) && CROSSINK_ACCELERATED_IMAGES
+    if (packed.writeRow(outputRow, screenY)) continue;
+#endif
     for (int bmpX = cropPixX; bmpX < bitmap.getWidth() - cropPixX; bmpX++) {
       int screenX = bmpX - cropPixX;
       if (isScaled) {
@@ -2636,6 +2694,9 @@ bool GfxRenderer::drawBitmap(const Bitmap& bitmap, const int x, const int y, con
   const int sourceHeight = bitmap.getHeight() - cropPixY * 2;
   const int renderedWidth = isScaled ? static_cast<int>(std::floor((sourceWidth - 1) * scale)) + 1 : sourceWidth;
   const int renderedHeight = isScaled ? static_cast<int>(std::floor((sourceHeight - 1) * scale)) + 1 : sourceHeight;
+#if defined(CROSSINK_ACCELERATED_IMAGES) && CROSSINK_ACCELERATED_IMAGES
+  packed.flush();
+#endif
   preserveImagePolarity(x, y, renderedWidth, renderedHeight);
   return true;
 }
@@ -3318,6 +3379,14 @@ bool GfxRenderer::supportsBoundedMonochromeWindow() const {
 #endif
 }
 
+bool GfxRenderer::supportsMonochromeProgressWindow() const {
+#ifdef SIMULATOR
+  return false;
+#else
+  return !fadingFix && display.supportsMonochromeProgressWindow();
+#endif
+}
+
 bool GfxRenderer::displayWindow(const int x, const int y, const int width, const int height,
                                 const bool preserveGrayscale) const {
   if (!frameBuffer) return false;
@@ -3468,6 +3537,7 @@ int GfxRenderer::getTextAdvanceX(const int fontId, const char* text, const EpdFo
 #if CROSSINK_SCALABLE_FONTS
   ScalableFontAccess access;
 #endif
+  prepareFilenameText(fontId, text, style);
   const auto size = bitmapTextSize(fontId);
   const int resolvedFontId = size.sourceId;
   const auto sdIt = sdCardFonts_.find(resolvedFontId);
@@ -3699,6 +3769,7 @@ bool GfxRenderer::resolveForDisplay(int fontId, const char* text, EpdFontFamily:
 #if CROSSINK_SCALABLE_FONTS
   ScalableFontAccess access;
 #endif
+  prepareFilenameText(fontId, text, style);
   const int sourceId = bitmapTextSize(fontId).sourceId;
   const auto form = resolveVisualText(text, out, dir, fontMap, sourceId, style);
   if (form.text == text) {
@@ -3716,6 +3787,7 @@ bool GfxRenderer::getCodepointMetrics(const int fontId, const uint32_t cp, const
 #if CROSSINK_SCALABLE_FONTS
   ScalableFontAccess access;
 #endif
+  prepareFilenameText(fontId, nullptr, style, cp);
   const auto size = bitmapTextSize(fontId);
   const auto fontIt = fontMap.find(size.sourceId);
   if (fontIt == fontMap.end()) return false;
@@ -3749,6 +3821,7 @@ int GfxRenderer::drawScaledCodepoint(int fontId, const uint32_t cp, const EpdFon
 #if CROSSINK_SCALABLE_FONTS
   ScalableFontAccess access;
 #endif
+  prepareFilenameText(fontId, nullptr, style, cp);
   const auto fontIt = fontMap.find(fontId);
   if (fontIt == fontMap.end()) return 0;
   const EpdFontFamily& font = fontIt->second;
@@ -3853,6 +3926,7 @@ void GfxRenderer::drawTextRotated90CW(const int fontId, const int x, const int y
     return;
   }
 
+  prepareFilenameText(fontId, text, style);
   const int resolvedFontId = fontId;
   const auto fontIt = fontMap.find(resolvedFontId);
   if (fontIt == fontMap.end()) {

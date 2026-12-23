@@ -207,6 +207,9 @@ generate_inter_ui() {
   case "$size" in
     8|10) rendering+=(--mono-primary) ;;
   esac
+  if [[ "$style:$size" == "Regular:8" ]]; then
+    rendering+=(--inter-small-eight)
+  fi
   font_name="inter_${size}_$(echo "$style" | tr '[:upper:]' '[:lower:]')"
   # English-only build (see the comment above this function): no Hebrew/Arabic
   # source fonts or intervals, unlike upstream's own version of this function.

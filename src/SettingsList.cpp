@@ -92,6 +92,8 @@ void forEachBaseSetting(SettingVisitor visitor, void* context) {
                          {CrossPointSettings::MIN_LINE_HEIGHT_PERCENT, CrossPointSettings::MAX_LINE_HEIGHT_PERCENT,
                           CrossPointSettings::LINE_HEIGHT_PERCENT_STEP},
                          "lineHeightPercent", StrId::STR_CAT_READER));
+  add(SettingInfo::Toggle(StrId::STR_EPUB_AUTO_FIT_LINE_SPACING, &CrossPointSettings::epubAutoFitLineSpacing,
+                          "epubAutoFitLineSpacing", StrId::STR_CAT_READER));
   add(SettingInfo::Value(StrId::STR_WORD_SPACING, &CrossPointSettings::wordSpacing,
                          {0, CrossPointSettings::MAX_WORD_SPACING, 1}, "wordSpacing", StrId::STR_CAT_READER));
   add(SettingInfo::Value(StrId::STR_CHARACTER_SPACING, &CrossPointSettings::characterSpacing,
@@ -183,6 +185,8 @@ void forEachBaseSetting(SettingVisitor visitor, void* context) {
       StrId::STR_HOME_READER,
       StrId::STR_SELECT_CHAPTER,
       StrId::STR_DISABLE_PAGE_TURN_GESTURES,
+      StrId::STR_ROTATE_CCW,
+      StrId::STR_ROTATE_CW,
   };
   const std::vector<uint8_t> twoFingerSwipeActionValues = {
       CrossPointSettings::TWO_FINGER_SWIPE_NOT_SET,
@@ -198,6 +202,8 @@ void forEachBaseSetting(SettingVisitor visitor, void* context) {
       CrossPointSettings::TWO_FINGER_SWIPE_HOME_READER,
       CrossPointSettings::TWO_FINGER_SWIPE_SELECT_CHAPTER,
       CrossPointSettings::TWO_FINGER_SWIPE_TOGGLE_PAGE_TURN_GESTURES,
+      CrossPointSettings::TWO_FINGER_SWIPE_ROTATE_CCW,
+      CrossPointSettings::TWO_FINGER_SWIPE_ROTATE_CW,
   };
   add(SettingInfo::Enum(StrId::STR_TWO_FINGER_SWIPE_UP, &CrossPointSettings::twoFingerSwipeUp, twoFingerSwipeActions,
                         "twoFingerSwipeUp", StrId::STR_CAT_CONTROLS)
@@ -231,6 +237,10 @@ void forEachBaseSetting(SettingVisitor visitor, void* context) {
                                    "sideButtonUpShort"));
   add(buildSideButtonActionSetting(StrId::STR_LONG_PRESS_ACTION, &CrossPointSettings::sideButtonUpLong,
                                    "sideButtonUpLong"));
+  add(buildSideButtonActionSetting(StrId::STR_DOUBLE_PRESS_ACTION, &CrossPointSettings::sideButtonUpDouble,
+                                   "sideButtonUpDouble"));
+  add(buildSideButtonActionSetting(StrId::STR_DOUBLE_PRESS_ACTION, &CrossPointSettings::sideButtonDownDouble,
+                                   "sideButtonDownDouble"));
   add(buildSideButtonActionSetting(StrId::STR_SHORT_PWR_BTN, &CrossPointSettings::sideButtonDownShort,
                                    "sideButtonDownShort"));
   add(buildSideButtonActionSetting(StrId::STR_LONG_PRESS_ACTION, &CrossPointSettings::sideButtonDownLong,
@@ -239,8 +249,26 @@ void forEachBaseSetting(SettingVisitor visitor, void* context) {
                         {StrId::STR_NO, StrId::STR_NAV_BUTTONS, StrId::STR_ALL_BUTTONS}, "frontButtonOrientationAware",
                         StrId::STR_CAT_CONTROLS));
 
+  {
+    const auto addPageTurnDirection = [&](const StrId label, uint8_t CrossPointSettings::* ptr, const char* key) {
+      add(SettingInfo::Enum(label, ptr, {StrId::STR_PREV_PAGE, StrId::STR_NEXT_PAGE}, key, StrId::STR_CAT_CONTROLS)
+              .withEnumRawValues(
+                  {CrossPointSettings::PAGE_DIRECTION_PREVIOUS, CrossPointSettings::PAGE_DIRECTION_NEXT}));
+    };
+    addPageTurnDirection(StrId::STR_PAGE_TURN_LEFT, &CrossPointSettings::pageTurnLeft, "pageTurnLeft");
+    addPageTurnDirection(StrId::STR_PAGE_TURN_RIGHT, &CrossPointSettings::pageTurnRight, "pageTurnRight");
+    addPageTurnDirection(StrId::STR_PAGE_TURN_UP, &CrossPointSettings::pageTurnUp, "pageTurnUp");
+    addPageTurnDirection(StrId::STR_PAGE_TURN_DOWN, &CrossPointSettings::pageTurnDown, "pageTurnDown");
+  }
+
   add(buildShortcutSetting(StrId::STR_SHORT_PWR_BTN, &CrossPointSettings::shortPwrBtn, "shortPwrBtn",
                            ShortcutOptionCatalog::PowerButton));
+  auto doublePower = buildShortcutSetting(StrId::STR_DOUBLE_PRESS_ACTION, &CrossPointSettings::doublePwrBtn,
+                                          "doublePwrBtn", ShortcutOptionCatalog::PowerButton);
+  // Double-press recognition runs only while awake; waking remains a separate setting.
+  removeEnumRawValue(doublePower, CrossPointSettings::WAKE_ONLY);
+  removeEnumRawValue(doublePower, CrossPointSettings::SLEEP);
+  add(std::move(doublePower));
   // Persist IMU preferences even when the hardware probe fails.
   add(SettingInfo::Toggle(StrId::STR_TILT_PAGE_TURN, &CrossPointSettings::tiltPageTurn, "tiltPageTurn",
                           StrId::STR_CAT_CONTROLS));
@@ -308,6 +336,11 @@ void forEachBaseSetting(SettingVisitor visitor, void* context) {
 #endif
 
   // --- System ---
+  add(SettingInfo::Value16(StrId::STR_LONG_PRESS_DURATION, &CrossPointSettings::longPressDurationMs,
+                           {0, ButtonPressTiming::LONG.max, ButtonPressTiming::LONG.step}, "longPressDurationMs"));
+  add(SettingInfo::Value16(StrId::STR_DOUBLE_PRESS_THRESHOLD, &CrossPointSettings::doublePressThresholdMs,
+                           {0, ButtonPressTiming::DOUBLE.max, ButtonPressTiming::DOUBLE.step},
+                           "doublePressThresholdMs"));
   add(SettingInfo::Toggle(StrId::STR_BATTERY_LOGGING, &CrossPointSettings::batteryLogging, "batteryLogging",
                           StrId::STR_CAT_SYSTEM));
   add(SettingInfo::Enum(StrId::STR_WIFI_TRANSMIT_POWER, &CrossPointSettings::wifiTransmitPower,

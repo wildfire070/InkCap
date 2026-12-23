@@ -19,6 +19,7 @@
 #endif
 #include <Logging.h>
 #include <Memory.h>
+#include <MemoryBudget.h>
 #include <Xtc.h>
 
 #include <algorithm>
@@ -218,6 +219,10 @@ bool applyConfiguredSwipeAction(Activity& activity, ActivityManager& activityMan
       return activityManager.handleShortcutAction(CrossPointSettings::HOME_READER);
     case CrossPointSettings::TWO_FINGER_SWIPE_TOGGLE_PAGE_TURN_GESTURES:
       return handleGlobalPowerButtonAction(CrossPointSettings::TOGGLE_PAGE_TURN_GESTURES);
+    case CrossPointSettings::TWO_FINGER_SWIPE_ROTATE_CCW:
+    case CrossPointSettings::TWO_FINGER_SWIPE_ROTATE_CW:
+      activity.handleTwoFingerRotation(action == CrossPointSettings::TWO_FINGER_SWIPE_ROTATE_CW);
+      return true;
     case CrossPointSettings::TWO_FINGER_SWIPE_SELECT_CHAPTER:
     case CrossPointSettings::TWO_FINGER_SWIPE_NEXT_CHAPTER:
     case CrossPointSettings::TWO_FINGER_SWIPE_PREVIOUS_CHAPTER:
@@ -502,6 +507,61 @@ void ActivityManager::renderTaskTrampoline(void* param) {
   self->renderTaskLoop();
 }
 
+void ActivityManager::runIdleRender() {
+  if (!currentActivity || enteringActivity || !canUpdateBackdropInPlace()) return;
+  HalPowerManager::Lock powerLock;
+  currentActivity->renderIdle();
+}
+
+void ActivityManager::requestIdleRender([[maybe_unused]] const bool allowChapterWorker) {
+#if !defined(SIMULATOR) && configNUM_CORES > 1
+  // Requests and retirement share the same lock. No task can notify an
+  // expired handle, and a full render always supersedes queued background work.
+  if (allowChapterWorker && RenderLock::heldByCurrentTask() && psramHeapAvailable()) {
+    constexpr uint32_t reserve = ReaderRenderStackBytes + 4096;
+    if (!chapterTask &&
+        MemoryBudget::hasHeap(MemoryBudget::snapshot(), MemoryBudget::OPTIONAL_EPUB_REBUILD_MIN_FREE + reserve,
+                              MemoryBudget::OPTIONAL_EPUB_REBUILD_MIN_MAX_ALLOC + reserve)) {
+      TaskHandle_t task = nullptr;
+      if (xTaskCreatePinnedToCore([](void* ctx) { static_cast<ActivityManager*>(ctx)->chapterTaskLoop(); },
+                                  "ChapterIndex", ReaderRenderStackBytes, this, 1, &task, 0) == pdPASS) {
+        chapterTask = task;
+        LOG_DBG("ACT", "Chapter worker started on CPU 0, free=%u maxAlloc=%u", ESP.getFreeHeap(),
+                ESP.getMaxAllocHeap());
+      }
+    }
+    if (chapterTask) {
+      queuedRenderWork.fetch_or(IdleChapter);
+      xTaskNotify(chapterTask, 1, eIncrement);
+      return;
+    }
+  }
+#endif
+  notifyRenderTask(IdleRender);
+}
+
+#if !defined(SIMULATOR) && configNUM_CORES > 1
+void ActivityManager::chapterTaskLoop() {
+  for (;;) {
+    const bool timeout = ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(750)) == 0;
+    {
+      RenderLock lock;
+      const auto work = queuedRenderWork.fetch_and(static_cast<uint8_t>(~IdleChapter));
+      if (work & IdleChapter) {
+        if (!(work & (FullRender | IdleRender))) runIdleRender();
+      } else if (timeout) {
+        // Return the internal stack when indexing stops, including menu and sleep.
+        chapterTask = nullptr;
+        break;
+      }
+    }
+    // Even a continuous run of short parser slices must service CPU 0's idle watchdog.
+    vTaskDelay(1);
+  }
+  vTaskDelete(nullptr);
+}
+#endif
+
 void ActivityManager::renderTaskLoop() {
   while (true) {
     ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
@@ -510,10 +570,7 @@ void ActivityManager::renderTaskLoop() {
     RenderLock lock;
     const uint8_t work = queuedRenderWork.exchange(0);
     if (!(work & FullRender)) {
-      if ((work & IdleRender) && currentActivity && !enteringActivity && canUpdateBackdropInPlace()) {
-        HalPowerManager::Lock powerLock;
-        currentActivity->renderIdle();
-      }
+      if (work & IdleRender) runIdleRender();
       continue;
     }
     if (enteringActivity && !entryRenderRequested) {
@@ -708,9 +765,9 @@ void ActivityManager::processPendingActivities() {
         mappedInput.setMenuMode(currentActivity->usesMenuButtonOrientation());
         restoredActivityNeedsRender = true;
 
-        // A file-transfer child may have released UI fonts. Restore them for
-        // any parent (including Settings) before its first measurement/redraw.
-        filenameFontSystem.ensureLoaded(renderer);
+        // Refresh any active face after a child altered its files. A released
+        // face reloads only when the parent next needs a missing glyph.
+        filenameFontSystem.refreshIfLoaded(renderer);
 
         if (closedFrontlightPanel) currentActivity->onFrontlightPanelClosed();
 

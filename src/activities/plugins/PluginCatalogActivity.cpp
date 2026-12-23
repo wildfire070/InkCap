@@ -38,6 +38,7 @@
 #include "components/CatalogScreens.h"
 #include "components/TouchHeaderBackButton.h"
 #include "components/UITheme.h"
+#include "components/UIThemeTokens.h"
 #include "network/HttpDownloader.h"
 #include "network/ProtectedPaths.h"
 #include "util/BookCacheUtils.h"
@@ -896,13 +897,19 @@ void PluginCatalogActivity::clearItems() {
 bool PluginCatalogActivity::allocateItems(const size_t capacity) {
   clearItems();
   if (auto* fcm = renderer.getFontCacheManager()) fcm->releaseSdFontCaches();
-  // Reserve headroom for the bounded parser captures (24 KB), Expat, row
-  // labels and the UI. This is a preflight hint; the array itself is fallible.
+  // A JSON page has at most 16 rows and a 24 KiB capture budget. Leave another
+  // 24 KiB for parser state and the UI, but retain the existing XML margin
+  // for Expat and its larger row list.
+  const size_t headroom = manifest.isXmlList() ? 64 * 1024 : 48 * 1024;
   const size_t bytes = capacity * sizeof(Item);
-  if (ESP.getFreeHeap() < bytes + 64 * 1024 || ESP.getMaxAllocHeap() < bytes + 1024 ||
-      !(items = makeUniqueNoThrow<Item[]>(capacity))) {
+  const auto freeHeap = ESP.getFreeHeap();
+  const auto largestBlock = ESP.getMaxAllocHeap();
+  LOG_DBG("PCAT", "Allocate %u catalog rows (%u bytes; free=%u maxAlloc=%u headroom=%u)",
+          static_cast<unsigned>(capacity), static_cast<unsigned>(bytes), freeHeap, largestBlock,
+          static_cast<unsigned>(headroom));
+  if (freeHeap < bytes + headroom || largestBlock < bytes + 1024 || !(items = makeUniqueNoThrow<Item[]>(capacity))) {
     LOG_ERR("PCAT", "Insufficient heap for %u catalog rows (%u bytes; free=%u maxAlloc=%u)",
-            static_cast<unsigned>(capacity), static_cast<unsigned>(bytes), ESP.getFreeHeap(), ESP.getMaxAllocHeap());
+            static_cast<unsigned>(capacity), static_cast<unsigned>(bytes), freeHeap, largestBlock);
     fail(StrId::STR_MEMORY_ERROR);
     return false;
   }
@@ -984,7 +991,10 @@ plugincatalogpaging::Paging PluginCatalogActivity::browsePaging() const {
 
 void PluginCatalogActivity::fetchPageNow(const int newPage) {
   if (!manifest.isXmlList()) page = newPage;
-  if (!fetchBrowseResponse() || !parseBrowseResponse()) return;
+  LOG_DBG("PCAT", "Fetch page %d start free=%u maxAlloc=%u", newPage, ESP.getFreeHeap(), ESP.getMaxAllocHeap());
+  if (!fetchBrowseResponse()) return;
+  LOG_DBG("PCAT", "Fetch page %d downloaded free=%u maxAlloc=%u", newPage, ESP.getFreeHeap(), ESP.getMaxAllocHeap());
+  if (!parseBrowseResponse()) return;
   nav.reset();
   state = State::BROWSING;
   requestUpdate();
@@ -1751,7 +1761,10 @@ void PluginCatalogActivity::drawFooter() {
 }
 
 void PluginCatalogActivity::render(RenderLock&& lock) {
-  if (pluginHubPopup.processRender(renderer, mappedInput)) return;
+  if (pluginHubPopup.processRender(renderer, mappedInput)) {
+    downloadRefresh_.reset();
+    return;
+  }
   CatalogActivity::render(std::move(lock));
 }
 
@@ -1831,7 +1844,7 @@ void PluginCatalogActivity::buildBrowsingScreen(UiScreen& screen) {
     return;
   }
 
-  fui::ListProps props;
+  auto props = makeUiListProps();
   props.items = rowItems.data();
   props.count = static_cast<uint16_t>(rowItems.size());
   props.action = ACTION_ROW;

@@ -35,6 +35,7 @@ struct ReaderStatusBarContent {
   int batteryPercentage = -1;
   bool outsideReader = false;
   float bookProgress = 0;
+  bool capEpubBookProgress = false;
   float chapterProgress = -1;
   int chapterPage = 0;
   int chapterPageCount = 0;
@@ -368,5 +369,5 @@ class BaseTheme {
   static Rect buttonMenuTouchTarget(Rect rowRect, Rect menuRect, bool isLastItem, int rowSpacing);
   static void drawBatteryOutline(const GfxRenderer& renderer, int x, int y, int battWidth, int rectHeight,
                                  bool foregroundBlack = true);
-  static void drawBatteryLightningBolt(const GfxRenderer& renderer, int boltX, int boltY, bool foregroundBlack = false);
+  static void drawBatteryLightningBolt(const GfxRenderer& renderer, Rect fill, bool foregroundBlack = false);
 };

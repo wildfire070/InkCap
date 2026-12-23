@@ -12,6 +12,8 @@
 #include <Utf8.h>
 
 #include <algorithm>
+#include <climits>
+#include <numeric>
 
 #include "CrossPointSettings.h"
 #include "CrossPointState.h"
@@ -23,14 +25,28 @@
 #include "ReaderUtils.h"
 #include "RecentBooksStore.h"
 #include "SdCardFontSystem.h"
+#include "TxtLineSpacingFit.h"
 #include "activities/boot_sleep/SleepCoverAssets.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
 #include "util/ReaderBootGuard.h"
 
 namespace {
+constexpr const char* TXT_AUTO_FIT_OVERRIDE = "/auto_fit_line_spacing.bin";
+uint8_t loadTxtAutoFitOverride(const Txt& txt) {
+  const auto path = txt.getCachePath() + TXT_AUTO_FIT_OVERRIDE;
+  if (!OwnedFileSwap::recover(path)) return 0;
+  FsFile file;
+  if (!Storage.openFileForRead("TRS", path, file)) return 0;
+  uint8_t value = 0;
+  const bool valid = file.size() == 1 && file.read(&value, 1) == 1 && value <= 2;
+  file.close();
+  return valid ? value : 0;
+}
+bool autoFitEnabled(uint8_t override) { return override == 0 ? SETTINGS.epubAutoFitLineSpacing != 0 : override == 2; }
+
 constexpr size_t CHUNK_SIZE = 8 * 1024;  // 8KB chunk for reading
-constexpr unsigned long LONG_PRESS_MENU_MS = 600;
+constexpr unsigned long LONG_PRESS_TOUCH_MENU_MS = 600;
 // Cache file magic and version
 constexpr uint32_t CACHE_MAGIC = 0x54585449;  // "TXTI"
 constexpr uint8_t CACHE_VERSION = 9;          // Increment when cache format changes
@@ -62,7 +78,8 @@ void drawToast(const GfxRenderer& renderer, const char* msg) {
 size_t TxtReaderActivity::parseAndWrapLines(const uint8_t* buffer, size_t chunkSize, size_t fileOffset, size_t fileSize,
                                             int linesPerPage, const GfxRenderer& renderer, int fontId, int vw,
                                             std::vector<PageLine>* outLines, int8_t characterSpacing,
-                                            int ruledViewportHeight, int requestedHeight) {
+                                            int ruledViewportHeight, int requestedHeight, bool* fullPage) {
+  if (fullPage) *fullPage = false;
   // Indexing only needs the next byte offset. Keep text and geometry for visible pages.
   if (outLines) outLines->reserve(linesPerPage);
   int lineCount = 0;
@@ -70,7 +87,10 @@ size_t TxtReaderActivity::parseAndWrapLines(const uint8_t* buffer, size_t chunkS
     RuledLineLayout row{requestedHeight, 0};
     if (ruledViewportHeight >= 0) {
       row = ReaderRuling::textRow(renderer, fontId, value.c_str(), requestedHeight, characterSpacing);
-      if (lineCount > 0 && row.height > ruledViewportHeight) return false;
+      if (lineCount > 0 && row.height > ruledViewportHeight) {
+        if (fullPage) *fullPage = true;
+        return false;
+      }
       ruledViewportHeight = std::max(0, ruledViewportHeight - row.height);
     }
     if (outLines) outLines->push_back({std::move(value), row});
@@ -155,6 +175,7 @@ size_t TxtReaderActivity::parseAndWrapLines(const uint8_t* buffer, size_t chunkS
   if (pos == 0 && lineCount > 0) {
     pos = 1;
   }
+  if (fullPage) *fullPage = *fullPage || lineCount == linesPerPage;
   return pos;
 }
 
@@ -174,25 +195,27 @@ void TxtReaderActivity::onEnter() {
   mappedInput.setReaderMode(true);
 
   txt->setupCacheDir();
+  autoFitLineSpacingOverride = loadTxtAutoFitOverride(*txt);
 
-  // Save current txt as last opened file and add to recent books
-  auto filePath = txt->getPath();
-  auto fileName = filePath.substr(filePath.rfind('/') + 1);
-  APP_STATE.openEpubPath = filePath;
+  APP_STATE.openEpubPath = txt->getPath();
   APP_STATE.saveToFile();
-  showOpeningFeedback();
-  SleepCoverAssets::prepareTxt(*txt);
-  const std::string coverBmpPath = Storage.exists(txt->getCoverBmpPath().c_str()) ? txt->getCoverBmpPath() : "";
-  if (!skipRecentBookUpdateOnEntry) {
-    RECENT_BOOKS.addOrUpdateBook(filePath, fileName, "", coverBmpPath);
-  }
-
   showOpeningFeedback();
   // Trigger first update
   requestUpdate();
 }
 
+void TxtReaderActivity::finishOpeningWork() {
+  if (!openingWorkPending || !txt) return;
+  openingWorkPending = false;
+  SleepCoverAssets::prepareTxt(*txt);
+  if (skipRecentBookUpdateOnEntry) return;
+  const auto& path = txt->getPath();
+  const auto cover = txt->getCoverBmpPath();
+  RECENT_BOOKS.addOrUpdateBook(path, path.substr(path.rfind('/') + 1), "", Storage.exists(cover.c_str()) ? cover : "");
+}
+
 void TxtReaderActivity::onExit() {
+  readerButtonShortcuts.cancelDoublePresses();
   mappedInput.setReaderTouchscreenOverride(false);
   Activity::onExit();
   if (auto* fontCache = renderer.getFontCacheManager()) {
@@ -205,6 +228,8 @@ void TxtReaderActivity::onExit() {
   if (!flushQueuedProgress()) {
     LOG_ERR("TRS", "Failed to flush debounced reader progress on exit");
   }
+  finishOpeningWork();
+  if (initialized && indexing && pageOffsets.size() > 1) savePageIndexCache();
   pluginEvents.exit(getCurrentBookPath(), getScreenshotInfo().progressPercent);
 
   // Reset orientation back to portrait for the rest of the UI
@@ -212,6 +237,7 @@ void TxtReaderActivity::onExit() {
 
   pageOffsets.clear();
   currentPageLines.clear();
+  fittedSpacingTenths = 0;
   ReaderBootGuard::clear();  // a clean exit: the next boot may resume this book
   APP_STATE.saveToFile();
   txt.reset();
@@ -224,7 +250,17 @@ bool TxtReaderActivity::handleFrontlightPanelResult(const FrontlightPanelResult&
 }
 
 void TxtReaderActivity::loop() {
+  if ((openingWorkPending || indexing) && !mappedInput.hasPendingActivity() && !RenderLock::peek()) {
+    RenderLock lock(*this, RenderLock::Mode::Try);
+    if (lock.ownsLock() && firstPageShown && initialized) {
+      if (openingWorkPending)
+        finishOpeningWork();
+      else if (indexing && !idleIndexPaused)
+        activityManager.requestIdleRender(false);
+    }
+  }
   pluginEvents.pollWhenIdle(getCurrentBookPath());
+  if (quickActionsPopup.isActive()) readerButtonShortcuts.cancelDoublePresses();
   if (quickActionsPopup.handleInput(mappedInput, [this] { requestUpdate(); })) return;
 #if CROSSINK_APP_CAP_TOUCH
   // TXT has no reader drawer: the bottom edge exits directly on every touch device.
@@ -233,6 +269,20 @@ void TxtReaderActivity::loop() {
     return;
   }
   if (handlePinchFontResize()) return;
+  // Keep short taps and edge/swipe gestures unchanged. Open the setting
+  // only for a stationary hold in the middle of the reading area.
+  int startX = 0, startY = 0, currentX = 0, currentY = 0;
+  unsigned long heldMs = 0;
+  const int width = renderer.getScreenWidth();
+  const int height = renderer.getScreenHeight();
+  if (mappedInput.isScreenTouchTapCandidate(startX, startY, heldMs) && heldMs >= LONG_PRESS_TOUCH_MENU_MS &&
+      startX >= width / 3 && startX < 2 * width / 3 && startY >= height / 3 && startY < 2 * height / 3 &&
+      mappedInput.isScreenTouchHeld(currentX, currentY) && std::abs(currentX - startX) <= 8 &&
+      std::abs(currentY - startY) <= 8) {
+    mappedInput.suppressCurrentTouchContact();
+    showAutoFitLineSpacingOptions();
+    return;
+  }
 #endif
   const auto touch = ReaderUtils::detectTouchPageTurn(renderer, mappedInput);
   if (SETTINGS.tapToHideStatusBar && touch.tapped &&
@@ -258,15 +308,26 @@ void TxtReaderActivity::loop() {
     return;
   }
 
+  if ((SETTINGS.longPressMenuAction == CrossPointSettings::LONG_MENU_ROTATE_CCW ||
+       SETTINGS.longPressMenuAction == CrossPointSettings::LONG_MENU_ROTATE_CW) &&
+      mappedInput.getHeldTime() >= SETTINGS.getReaderButtonLongPressDuration() &&
+      (mappedInput.isPressed(MappedInputManager::Button::Confirm) || confirmReleased)) {
+    longPressMenuHandled = !confirmReleased;
+    handleTwoFingerRotation(SETTINGS.longPressMenuAction == CrossPointSettings::LONG_MENU_ROTATE_CW);
+    return;
+  }
+
   if (SETTINGS.longPressMenuAction == CrossPointSettings::LONG_MENU_ROTATE_FLIP &&
-      mappedInput.isPressed(MappedInputManager::Button::Confirm) && mappedInput.getHeldTime() >= LONG_PRESS_MENU_MS) {
+      mappedInput.isPressed(MappedInputManager::Button::Confirm) &&
+      mappedInput.getHeldTime() >= SETTINGS.getReaderButtonLongPressDuration()) {
     longPressMenuHandled = true;
     applyReaderOrientation(ReaderUtils::flippedOrientation(SETTINGS.orientation));
     return;
   }
 
   if (SETTINGS.longPressMenuAction == CrossPointSettings::LONG_MENU_CHANGE_FONT &&
-      mappedInput.isPressed(MappedInputManager::Button::Confirm) && mappedInput.getHeldTime() >= LONG_PRESS_MENU_MS) {
+      mappedInput.isPressed(MappedInputManager::Button::Confirm) &&
+      mappedInput.getHeldTime() >= SETTINGS.getReaderButtonLongPressDuration()) {
     longPressMenuHandled = true;
     cycleReaderFont();
     return;
@@ -274,11 +335,17 @@ void TxtReaderActivity::loop() {
 
   if ((SETTINGS.longPressMenuAction == CrossPointSettings::LONG_MENU_LIBRARY ||
        ReaderUtils::isNavigationLongPressAction(SETTINGS.longPressMenuAction)) &&
-      mappedInput.getHeldTime() >= LONG_PRESS_MENU_MS &&
+      mappedInput.getHeldTime() >= SETTINGS.getReaderButtonLongPressDuration() &&
       (mappedInput.isPressed(MappedInputManager::Button::Confirm) || confirmReleased)) {
     longPressMenuHandled = mappedInput.isPressed(MappedInputManager::Button::Confirm);
     mappedInput.suppressNextConfirmRelease();
     if (!ReaderUtils::dispatchNavigationLongPressAction(SETTINGS.longPressMenuAction)) activityManager.goToLibrary();
+    return;
+  }
+
+  // A short Confirm opens this book setting without changing long-press actions.
+  if (confirmReleased && mappedInput.getHeldTime() < SETTINGS.getReaderButtonLongPressDuration()) {
+    showAutoFitLineSpacingOptions();
     return;
   }
 
@@ -291,7 +358,7 @@ void TxtReaderActivity::loop() {
   }
 
   if (!longPressBackHandled && mappedInput.isPressed(MappedInputManager::Button::Back) &&
-      mappedInput.getHeldTime() >= ReaderUtils::GO_HOME_MS) {
+      mappedInput.getHeldTime() >= SETTINGS.getReaderBackLongPressDuration()) {
     longPressBackHandled = true;
     mappedInput.suppressNextBackRelease();
     executeLongPressBackAction();
@@ -300,7 +367,7 @@ void TxtReaderActivity::loop() {
 
   // Short press BACK goes directly to home
   if (!touch.prev && !touch.next && mappedInput.wasReleased(MappedInputManager::Button::Back) &&
-      mappedInput.getHeldTime() < ReaderUtils::GO_HOME_MS) {
+      mappedInput.getHeldTime() < SETTINGS.getReaderBackLongPressDuration()) {
     onGoHome();
     return;
   }
@@ -366,15 +433,20 @@ void TxtReaderActivity::requestPageTurn(const bool previous, const bool next) {
     // Indexing publishes the page count on the render task. Retain this turn
     // until that work finishes, then check bounds while holding its lock.
     RenderLock lock(*this);
-    if (previous && currentPage > 0) {
+
+    if (next && pageReadFailed) {
+      // Retry the failed page, including a position we could not reach.
+      if (resumeFailed) initialized = false;
+    } else if (previous && currentPage > 0) {
       --currentPage;
       pluginEvents.noteTurn(false);
-    } else if (next && currentPage < totalPages - 1) {
+    } else if (next && initialized && currentPage + 1 < static_cast<int>(pageOffsets.size())) {
       ++currentPage;
       pluginEvents.noteTurn(true);
     } else {
       return;
     }
+    fittedSpacingTenths = 0;
   }
   requestUpdate();
 }
@@ -402,6 +474,7 @@ void TxtReaderActivity::rebuildTextLayout() {
   sdFontSystem.ensureLoaded(renderer);
   pageOffsets.clear();
   currentPageLines.clear();
+  fittedSpacingTenths = 0;
   statusBarRelayoutOffset.reset();
   statusBarRelayoutPage = -1;
   initialized = false;
@@ -460,6 +533,7 @@ bool TxtReaderActivity::applyReaderOrientation(const uint8_t orientation) {
     ReaderUtils::applyOrientation(renderer, SETTINGS.orientation);
     pageOffsets.clear();
     currentPageLines.clear();
+    fittedSpacingTenths = 0;
     initialized = false;
   }
   requestUpdate();
@@ -488,7 +562,7 @@ bool TxtReaderActivity::consumeLongPowerButtonRelease() {
 
 bool TxtReaderActivity::consumeLongPowerButtonHold() {
   if (longPowerButtonHandled || !mappedInput.isPressed(MappedInputManager::Button::Power) ||
-      mappedInput.getHeldTime() < SETTINGS.getPowerButtonLongPressDuration()) {
+      mappedInput.getPowerHeldTime() < SETTINGS.getPowerButtonLongPressDuration()) {
     return false;
   }
 
@@ -498,6 +572,8 @@ bool TxtReaderActivity::consumeLongPowerButtonHold() {
 
 bool TxtReaderActivity::supportsQuickAction(const CrossPointSettings::SHORT_PWRBTN action) {
   switch (action) {
+    case CrossPointSettings::SHORT_PWRBTN::ROTATE_CCW:
+    case CrossPointSettings::SHORT_PWRBTN::ROTATE_CW:
     case CrossPointSettings::SHORT_PWRBTN::ROTATE_FLIP:
     case CrossPointSettings::SHORT_PWRBTN::PREVIOUS_PAGE:
     case CrossPointSettings::SHORT_PWRBTN::SLEEP:
@@ -524,6 +600,9 @@ bool TxtReaderActivity::supportsQuickAction(const CrossPointSettings::SHORT_PWRB
 
 bool TxtReaderActivity::executeReaderShortcutAction(const CrossPointSettings::SHORT_PWRBTN action) {
   switch (action) {
+    case CrossPointSettings::SHORT_PWRBTN::ROTATE_CCW:
+    case CrossPointSettings::SHORT_PWRBTN::ROTATE_CW:
+      return handleTwoFingerRotation(action == CrossPointSettings::SHORT_PWRBTN::ROTATE_CW);
     case CrossPointSettings::SHORT_PWRBTN::ROTATE_FLIP:
       return applyReaderOrientation(ReaderUtils::flippedOrientation(SETTINGS.orientation));
     case CrossPointSettings::SHORT_PWRBTN::PREVIOUS_PAGE:
@@ -573,7 +652,7 @@ bool TxtReaderActivity::executeReaderShortcutAction(const CrossPointSettings::SH
 
 bool TxtReaderActivity::executePowerButtonAction() {
   if (mappedInput.wasReleased(MappedInputManager::Button::Power) &&
-      mappedInput.getHeldTime() < SETTINGS.getPowerButtonLongPressDuration()) {
+      mappedInput.getPowerHeldTime() < SETTINGS.getPowerButtonLongPressDuration()) {
     return executeReaderShortcutAction(static_cast<CrossPointSettings::SHORT_PWRBTN>(SETTINGS.shortPwrBtn));
   }
 
@@ -607,6 +686,9 @@ void TxtReaderActivity::toggleHomeButtonInReader() {
 bool TxtReaderActivity::executeLongPressBackAction() {
   if (ReaderUtils::dispatchNavigationLongPressAction(SETTINGS.longPressBackAction)) return true;
   switch (static_cast<CrossPointSettings::LONG_PRESS_MENU_ACTION>(SETTINGS.longPressBackAction)) {
+    case CrossPointSettings::LONG_MENU_ROTATE_CCW:
+    case CrossPointSettings::LONG_MENU_ROTATE_CW:
+      return handleTwoFingerRotation(SETTINGS.longPressBackAction == CrossPointSettings::LONG_MENU_ROTATE_CW);
     case CrossPointSettings::LONG_PRESS_MENU_ACTION::LONG_MENU_ROTATE_FLIP:
       return applyReaderOrientation(ReaderUtils::flippedOrientation(SETTINGS.orientation));
     case CrossPointSettings::LONG_PRESS_MENU_ACTION::LONG_MENU_SLEEP:
@@ -651,6 +733,38 @@ bool TxtReaderActivity::executeLongPressBackAction() {
     default:
       return false;
   }
+}
+
+void TxtReaderActivity::showAutoFitLineSpacingOptions() {
+  static constexpr StrId labels[] = {StrId::STR_DICT_USE_GLOBAL, StrId::STR_OFF, StrId::STR_ON};
+  uint16_t effectiveSpacing;
+  {
+    RenderLock lock(*this);
+    effectiveSpacing = fittedSpacingTenths;
+  }
+  OptionPopup::Note note;
+  if (effectiveSpacing) {
+    snprintf(fittedSpacingLabel, sizeof(fittedSpacingLabel), "%u.%u%%", effectiveSpacing / 10U, effectiveSpacing % 10U);
+    note = {tr(STR_FITTED_LINE_SPACING), fittedSpacingLabel};
+  }
+  quickActionsPopup.show(
+      StrId::STR_EPUB_AUTO_FIT_LINE_SPACING, labels, 3, autoFitLineSpacingOverride,
+      [this](int index) {
+        mappedInput.setReaderTouchscreenOverride(false);
+        if (!txt || index < 0 || index > 2 || index == autoFitLineSpacingOverride) return;
+        const auto next = static_cast<uint8_t>(index);
+        RenderLock lock(*this);
+        if (OwnedFileSwap::save("TRS", txt->getCachePath() + TXT_AUTO_FIT_OVERRIDE, &next, sizeof(next))) {
+          autoFitLineSpacingOverride = next;
+          fittedSpacingTenths = 0;
+        } else {
+          LOG_ERR("TRS", "Failed to save TXT auto-fit line spacing");
+        }
+      },
+      note);
+  mappedInput.setReaderTouchscreenOverride(true);
+  quickActionsPopup.setCancelCallback([this] { mappedInput.setReaderTouchscreenOverride(false); });
+  requestUpdate();
 }
 
 bool TxtReaderActivity::handleShortcutAction(const uint8_t action) {
@@ -714,66 +828,109 @@ void TxtReaderActivity::initializeReader() {
   linesPerPage = viewportHeight / cachedRowHeight;
   if (linesPerPage < 1) linesPerPage = 1;
 
-  // Try to load cached page index first
-  if (!loadPageIndexCache()) {
-    // Cache not found, build page index
-    buildPageIndex();
-    // Save to cache for next time
-    savePageIndexCache();
+  indexing = !loadPageIndexCache("/index.bin");
+  idleIndexPaused = false;
+  resumeFailed = false;
+  if (indexing) {
+    // A previous layout has a different page count. Recents must use the
+    // saved byte position until a complete replacement is available.
+    const auto staleIndex = txt->getCachePath() + "/index.bin";
+    if (Storage.exists(staleIndex.c_str())) Storage.remove(staleIndex.c_str());
+    if (!loadPageIndexCache("/index.part")) pageOffsets.assign(1, 0);
+    updatePageEstimate();
   }
-
-  // Load saved progress
   loadProgress();
-
   initialized = true;
 }
 
-void TxtReaderActivity::buildPageIndex() {
-  pageOffsets.clear();
-  pageOffsets.push_back(0);  // First page starts at offset 0
+void TxtReaderActivity::updatePageEstimate() {
+  totalPages = static_cast<int>(pageOffsets.size());
+  if (!indexing || totalPages < 2) return;
+  const auto estimate = static_cast<uint64_t>(txt->getFileSize()) * (totalPages - 1) / pageOffsets.back();
+  totalPages = std::max(totalPages, static_cast<int>(std::min<uint64_t>(INT_MAX, estimate)));
+}
 
-  size_t offset = 0;
+void TxtReaderActivity::appendBoundary(const size_t next) {
+  idleIndexPaused = false;
+  if (next >= txt->getFileSize()) {
+    indexing = false;
+    savePageIndexCache();
+  } else {
+    pageOffsets.push_back(next);
+  }
+  updatePageEstimate();
+}
+
+void TxtReaderActivity::extendIndex(size_t budget) {
+  if (!indexing || !budget || pageOffsets.empty()) return;
   const size_t fileSize = txt->getFileSize();
-
-  openingFeedback.showIndexing(renderer);
-
-  // At most 8193 bytes, owned only by this indexing call: too large for the
-  // task stack, and no permanent C3 RAM cost after indexing finishes.
   auto scratch = makeUniqueNoThrow<uint8_t[]>(std::min(CHUNK_SIZE, fileSize) + 1);
-  if (!scratch) {
-    LOG_ERR("TRS", "Failed to allocate TXT indexing scratch");
-    totalPages = pageOffsets.size();
-    return;
-  }
-  while (offset < fileSize) {
-    size_t nextOffset = offset;
-
-    if (!loadPageAtOffset(offset, nullptr, nextOffset, scratch.get())) {
+  while (budget-- && indexing) {
+    const size_t offset = pageOffsets.back();
+    size_t next = offset;
+    if (offset < fileSize && (!scratch || !loadPageAtOffset(offset, nullptr, next, scratch.get()) || next <= offset)) {
+      // Leave the prefix usable. Never publish a short index or overwrite
+      // a saved position we could not reach during startup.
+      LOG_ERR("TRS", "Indexing stopped at byte %u", static_cast<unsigned>(offset));
+      // An idle failure pauses prefetch until the foreground wraps this
+      // page successfully. It must never turn a partial prefix into EOF.
+      if (initialized) {
+        idleIndexPaused = true;
+      } else {
+        resumeFailed = true;
+        indexing = false;
+      }
       break;
     }
+    appendBoundary(next);
+    if (pageOffsets.size() % 20 == 0) vTaskDelay(1);
+  }
+}
 
-    if (nextOffset <= offset) {
-      // No progress made, avoid infinite loop
-      break;
-    }
+void TxtReaderActivity::indexThrough(size_t offset) {
+  if (!indexing || pageOffsets.back() >= offset) return;
+  openingFeedback.showIndexing(renderer);
+  while (indexing && pageOffsets.back() < offset) extendIndex(4);
+}
 
-    offset = nextOffset;
-    if (offset < fileSize) {
-      pageOffsets.push_back(offset);
-    }
-
-    // Yield to other tasks periodically
-    if (pageOffsets.size() % 20 == 0) {
-      vTaskDelay(1);
+uint16_t TxtReaderActivity::fitPageLineSpacing(std::vector<PageLine>& lines, GfxRenderer& renderer, int fontId,
+                                               int viewportHeight, int8_t spacing, bool ruled, bool fullPage) {
+  if (!fullPage || lines.size() < 2) return 0;
+  const int bottom = std::accumulate(lines.begin(), lines.end(), 0,
+                                     [](int sum, const PageLine& line) { return sum + line.row.height; });
+  if (txt_line_spacing::gap(viewportHeight, bottom, lines.back().row.height, lines.size(), fullPage) == 0) return 0;
+  int contentBottom = bottom;
+  if (!ruled) {
+    int rowTop = bottom;
+    for (auto it = lines.rbegin(); it != lines.rend(); ++it) {
+      rowTop -= it->row.height;
+      if (rowTop + renderer.getLineHeight(fontId) < bottom && it != lines.rbegin()) break;
+      if (it->text.empty()) continue;
+      const auto ink = renderer.getTextVerticalBounds(fontId, it->text.c_str(), EpdFontFamily::REGULAR,
+                                                      BidiUtils::BidiBaseDir::AUTO, spacing);
+      contentBottom = std::max(contentBottom, rowTop + it->row.offset + ink.bottom);
     }
   }
-
-  totalPages = pageOffsets.size();
+  const int extra =
+      txt_line_spacing::gap(viewportHeight, contentBottom, lines.back().row.height, lines.size(), fullPage);
+  if (!extra) return 0;
+  const int baseAdvance = bottom - lines.back().row.height;
+  for (size_t i = 0; i + 1 < lines.size(); ++i) {
+    const int added = txt_line_spacing::extraAfter(i, lines.size(), extra);
+    lines[i].row.height += added;
+    if (ruled) lines[i].row.offset += added / 2;
+  }
+  const int baseTenths = SETTINGS.lineHeightPercent * 10;
+  return static_cast<uint16_t>(std::min<int64_t>(
+      UINT16_MAX, (static_cast<int64_t>(baseTenths) * (baseAdvance + extra) + baseAdvance / 2) / baseAdvance));
 }
 
 bool TxtReaderActivity::loadPageAtOffset(size_t offset, std::vector<PageLine>* outLines, size_t& nextOffset,
                                          uint8_t* scratch) {
-  if (outLines) outLines->clear();
+  if (outLines) {
+    outLines->clear();
+    fittedSpacingTenths = 0;
+  }
   const size_t fileSize = txt->getFileSize();
 
   if (offset >= fileSize) {
@@ -801,14 +958,27 @@ bool TxtReaderActivity::loadPageAtOffset(size_t offset, std::vector<PageLine>* o
     renderer.ensureSdCardFontReady(cachedFontId, reinterpret_cast<const char*>(buffer), /*styleMask=*/0x01);
   }
 
+  bool fullPage = false;
   size_t pos = parseAndWrapLines(buffer, chunkSize, offset, fileSize, linesPerPage, renderer, cachedFontId,
-                                 viewportWidth, outLines, cachedCharacterSpacing, cachedRuledViewport, cachedRowHeight);
+                                 viewportWidth, outLines, cachedCharacterSpacing, cachedRuledViewport, cachedRowHeight,
+                                 outLines ? &fullPage : nullptr);
   nextOffset = offset + pos;
   if (nextOffset > fileSize) {
     nextOffset = fileSize;
   }
 
+  if (outLines && autoFitEnabled(autoFitLineSpacingOverride)) {
+    const int height = renderer.getScreenHeight() - cachedOrientedMarginTop - cachedOrientedMarginBottom;
+    fittedSpacingTenths = fitPageLineSpacing(*outLines, renderer, cachedFontId, height, cachedCharacterSpacing,
+                                             SETTINGS.ruledLines, fullPage && nextOffset < fileSize);
+  }
   return pos > 0;
+}
+
+void TxtReaderActivity::renderIdle() {
+  // Keep font measurement on the render task. Never extend a discarded layout.
+  if (initialized && indexing && !idleIndexPaused && firstPageShown && !mappedInput.hasPendingActivity())
+    extendIndex(1);
 }
 
 void TxtReaderActivity::render(RenderLock&&) {
@@ -841,6 +1011,9 @@ void TxtReaderActivity::render(RenderLock&&) {
   if (!initialized) {
     initializeReader();
     if (relayout && !pageOffsets.empty()) {
+      initialized = false;
+      indexThrough(readingOffset);
+      initialized = true;
       const auto nextPage = std::upper_bound(pageOffsets.begin(), pageOffsets.end(), readingOffset);
       currentPage = std::max(0, static_cast<int>(nextPage - pageOffsets.begin()) - 1);
       statusBarRelayoutPage = currentPage;
@@ -858,18 +1031,28 @@ void TxtReaderActivity::render(RenderLock&&) {
     return;
   }
 
-  // Bounds check
-  if (currentPage < 0) currentPage = 0;
-  if (currentPage >= totalPages) currentPage = totalPages - 1;
+  currentPage = std::clamp(currentPage, 0, static_cast<int>(pageOffsets.size()) - 1);
 
   // Load current page content
   size_t offset = pageOffsets[currentPage];
   size_t nextOffset;
-  loadPageAtOffset(offset, &currentPageLines, nextOffset);
+  const bool read = loadPageAtOffset(offset, &currentPageLines, nextOffset);
+  pageReadFailed = resumeFailed || (!read && txt->getFileSize());
+  if (pageReadFailed) {
+    openingFeedback.finish();
+    renderer.clearScreen(ReaderUtils::readerBackgroundColor());
+    renderer.drawCenteredText(UI_12_FONT_ID, renderer.getScreenHeight() / 2, tr(STR_PAGE_LOAD_ERROR),
+                              ReaderUtils::readerForegroundBlack(), EpdFontFamily::BOLD);
+    renderer.displayBuffer();
+    return;
+  }
+  // Reuse the displayed page's wrap result instead of reading it twice.
+  if (indexing && offset == pageOffsets.back() && (read || !txt->getFileSize())) appendBoundary(read ? nextOffset : 0);
   showOpeningFeedback();
 
   renderer.clearScreen(ReaderUtils::readerBackgroundColor());
   renderPage();
+  firstPageShown = true;
 
   if (!queueProgressSave()) {
     LOG_ERR("TRS", "Failed to save debounced reader progress");
@@ -970,6 +1153,7 @@ void TxtReaderActivity::renderStatusBar() const {
   content.bookProgress = progress;
   content.chapterPage = currentPage + 1;
   content.chapterPageCount = totalPages;
+  content.pageCountEstimated = indexing;
   content.bookTitle = title.c_str();
   // TXT has no chapter metadata; preserve its existing title fallback.
   content.chapterTitle = content.bookTitle;
@@ -996,7 +1180,7 @@ bool TxtReaderActivity::getFrontlightPanelBookDetails(FrontlightPanelBookDetails
 }
 
 bool TxtReaderActivity::saveProgress(const int page) {
-  if (!txt) {
+  if (!txt || resumeFailed) {
     return false;
   }
 
@@ -1036,30 +1220,27 @@ void TxtReaderActivity::loadProgress() {
       Storage.openFileForRead("TRS", txt->getCachePath() + "/progress.bin", f)) {
     uint8_t data[6]{};
     const int bytes = f.read(data, sizeof(data));
+    f.close();
     if (bytes >= 2) {
       currentPage = data[0] + (data[1] << 8);
-      // Page numbers change when status bars change while the book is closed.
-      // Prefer the existing saved byte offset; retain legacy short records.
-      if (bytes == 6 && !pageOffsets.empty()) {
-        const uint32_t offset = static_cast<uint32_t>(data[2]) | (static_cast<uint32_t>(data[3]) << 8) |
-                                (static_cast<uint32_t>(data[4]) << 16) | (static_cast<uint32_t>(data[5]) << 24);
-        if (offset < txt->getFileSize() && (offset != 0 || currentPage == 0)) {
-          const auto nextPage = std::upper_bound(pageOffsets.begin(), pageOffsets.end(), offset);
-          currentPage = std::max(0, static_cast<int>(nextPage - pageOffsets.begin()) - 1);
-        }
-      }
-      if (currentPage >= totalPages) {
-        currentPage = totalPages - 1;
-      }
-      if (currentPage < 0) {
-        currentPage = 0;
+      const uint32_t offset = static_cast<uint32_t>(data[2]) | (static_cast<uint32_t>(data[3]) << 8) |
+                              (static_cast<uint32_t>(data[4]) << 16) | (static_cast<uint32_t>(data[5]) << 24);
+      if (bytes == 6 && offset < txt->getFileSize() && (offset || !currentPage)) {
+        indexThrough(offset);
+        const auto nextPage = std::upper_bound(pageOffsets.begin(), pageOffsets.end(), offset);
+        currentPage = std::max(0, static_cast<int>(nextPage - pageOffsets.begin()) - 1);
+        return;
       }
     }
-    f.close();
+  }
+  // Legacy page-only records and an in-session relayout without a saved file.
+  if (indexing && currentPage >= static_cast<int>(pageOffsets.size())) {
+    openingFeedback.showIndexing(renderer);
+    extendIndex(static_cast<size_t>(currentPage) + 1 - pageOffsets.size());
   }
 }
 
-bool TxtReaderActivity::loadPageIndexCache() {
+bool TxtReaderActivity::loadPageIndexCache(const char* suffix) {
   // Cache file format (using serialization module):
   // - uint32_t: magic "TXTI"
   // - uint8_t: cache version
@@ -1072,9 +1253,9 @@ bool TxtReaderActivity::loadPageIndexCache() {
   // - uint32_t: total pages count
   // - N * uint32_t: page offsets
 
-  std::string cachePath = txt->getCachePath() + "/index.bin";
+  const auto cachePath = txt->getCachePath() + suffix;
   HalFile f;
-  if (!Storage.openFileForRead("TRS", cachePath, f)) {
+  if (!OwnedFileSwap::recover(cachePath) || !Storage.openFileForRead("TRS", cachePath, f)) {
     LOG_DBG("TRS", "No page index cache found");
     return false;
   }
@@ -1183,7 +1364,7 @@ bool TxtReaderActivity::loadPageIndexCache() {
     f.close();
     return false;
   }
-  if (numPages > MAX_CACHE_PAGES) {
+  if (!numPages || numPages > MAX_CACHE_PAGES || f.size() - f.position() != size_t(numPages) * sizeof(uint32_t)) {
     LOG_ERR("TRS", "Cache numPages %u exceeds cap %u, cache invalid", numPages, MAX_CACHE_PAGES);
     f.close();
     return false;
@@ -1195,8 +1376,9 @@ bool TxtReaderActivity::loadPageIndexCache() {
 
   for (uint32_t i = 0; i < numPages; i++) {
     uint32_t offset;
-    if (!serialization::tryReadPod(f, offset)) {
-      LOG_DBG("TRS", "Cache truncated reading page offset %u/%u, rebuilding", i, numPages);
+    if (!serialization::tryReadPod(f, offset) || (i == 0 ? offset != 0 : offset <= pageOffsets.back()) ||
+        (offset && offset >= txt->getFileSize())) {
+      LOG_DBG("TRS", "Cache truncated or invalid reading page offset %u/%u, rebuilding", i, numPages);
       pageOffsets.clear();
       return false;
     }
@@ -1208,9 +1390,10 @@ bool TxtReaderActivity::loadPageIndexCache() {
 }
 
 void TxtReaderActivity::savePageIndexCache() const {
-  std::string cachePath = txt->getCachePath() + "/index.bin";
+  const auto cachePath = txt->getCachePath() + (indexing ? "/index.part" : "/index.bin");
+  const auto staged = cachePath + ".tmp";
   HalFile f;
-  if (!Storage.openFileForWrite("TRS", cachePath, f)) {
+  if (!OwnedFileSwap::recover(cachePath) || !Storage.openFileForWrite("TRS", staged, f)) {
     LOG_ERR("TRS", "Failed to save page index cache");
     return;
   }
@@ -1245,6 +1428,15 @@ void TxtReaderActivity::savePageIndexCache() const {
   if (!ok) {
     LOG_ERR("TRS", "Failed to write page index cache, removing partial file");
     Storage.remove(cachePath.c_str());
+  }
+  constexpr size_t headerBytes = 10 * sizeof(uint32_t) + 3 * sizeof(uint8_t);
+  const bool written = f.position() == headerBytes + pageOffsets.size() * sizeof(uint32_t) && f.sync();
+  const bool closed = f.close();
+  if (!written || !closed || !OwnedFileSwap::publish(cachePath, staged)) {
+    Storage.remove(staged.c_str());
+    LOG_ERR("TRS", "Could not publish page index");
+  } else if (!indexing) {
+    Storage.remove((txt->getCachePath() + "/index.part").c_str());
   }
 }
 
@@ -1406,10 +1598,16 @@ bool TxtReaderActivity::drawCurrentPageToBuffer(const std::string& filePath, Gfx
   }
   buffer[chunkSize] = '\0';
 
-  parseAndWrapLines(buffer, chunkSize, offset, fileSize, linesPerPage, renderer, fontId, vw, &pageLines,
-                    SETTINGS.characterSpacingLevel(SETTINGS.characterSpacing), SETTINGS.ruledLines ? vh : -1,
-                    lineHeight);
+  bool fullPage = false;
+  const size_t consumed = parseAndWrapLines(buffer, chunkSize, offset, fileSize, linesPerPage, renderer, fontId, vw,
+                                            &pageLines, SETTINGS.characterSpacingLevel(SETTINGS.characterSpacing),
+                                            SETTINGS.ruledLines ? vh : -1, lineHeight, &fullPage);
   free(buffer);
+
+  if (autoFitEnabled(loadTxtAutoFitOverride(txt))) {
+    fitPageLineSpacing(pageLines, renderer, fontId, vh, SETTINGS.characterSpacingLevel(SETTINGS.characterSpacing),
+                       SETTINGS.ruledLines, fullPage && offset + consumed < fileSize);
+  }
 
   if (pageLines.empty()) return false;
 
@@ -1465,4 +1663,6 @@ void TxtReaderActivity::saveProgressBeforeRestart() {
   if (!(flushQueuedProgress())) {
     LOG_ERR("READER", "Failed to save progress before restart");
   }
+  finishOpeningWork();
+  if (initialized && indexing && pageOffsets.size() > 1) savePageIndexCache();
 }

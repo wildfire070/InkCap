@@ -99,6 +99,11 @@ class Epub {
   uint16_t optimizerIndexCount = 0;
   bool optimizerIndexReady = false;
   bool optimizerManifestAbsent = false;
+  void loadReaderManifests();
+  bool prepareOptimizerIndex(uint32_t crc, uint32_t size);
+  std::array<uint32_t, 9> pendingManifestHeader{};
+  void writeManifestCache(const std::array<uint32_t, 9>& header, const uint8_t* data) const;
+  bool parseLocations(uint8_t* manifestData, size_t bytesRead);
   bool findOptimizerImage(const std::string& itemHref) const;
   std::unique_ptr<LocationChapterGroupEntry[]> locationChapterGroups;
   size_t locationChapterGroupCount = 0;
@@ -129,6 +134,8 @@ class Epub {
                        SyncMetadata* syncMetadata = nullptr, ZipFile* sharedZip = nullptr);
   bool parseTocNcxFile(ZipFile* sharedZip = nullptr) const;
   bool parseTocNavFile(ZipFile* sharedZip = nullptr) const;
+  enum class CssFileResult : uint8_t { Parsed, IoError, ParseError };
+  CssFileResult parseCssFile(CssParser& parser, const std::string& cssPath, const std::string& tmpCssPath) const;
   CssParseStatus parseCssFiles(bool forceRebuild = false, bool preserveExistingPartialOnFailure = false) const;
   void discoverCssFilesFromZip(ZipFile* sharedZip = nullptr);
   void releaseCssFileList();
@@ -155,6 +162,7 @@ class Epub {
  public:
   enum class XLocationLoadMode : uint8_t {
     Immediate,
+    Reader,  // Load both optional reader manifests together.
     Skip,
   };
 
@@ -207,6 +215,13 @@ class Epub {
   // Loads optional stable-page and source-spine metadata after a Skip-mode open.
   // Failure leaves normal size-based progress available.
   bool loadXLocations();
+  void finishReaderOpen(bool (*interrupted)()) {
+    if (pendingManifestHeader[0]) {
+      writeManifestCache(pendingManifestHeader, nullptr);
+      pendingManifestHeader = {};
+    }
+    if (bookMetadataCache) bookMetadataCache->warmSpineSizes(interrupted);
+  }
   OpenFailure getLastLoadFailure() const { return lastLoadFailure; }
   bool clearCache() const;
   void setupCacheDir() const;
@@ -325,11 +340,16 @@ class Epub {
   bool findCurrentSpineForSource(int sourceIndex, uint8_t containerDepth, const char* childName,
                                  uint16_t sourceSiblingIndex, int& currentSpineIndex,
                                  uint16_t& currentSiblingIndex) const;
+  // Chapter layout must never consult the aggregate book font/size catalog.
+  using ExtendChapterCssInput = bool (*)(void*, size_t);
+  std::unique_ptr<CssParser> loadChapterCss(const std::string& htmlPath, const std::string& chapterHref,
+                                            CssParser::CacheLoadMode mode, size_t fullSize = 0,
+                                            ExtendChapterCssInput extend = nullptr, void* context = nullptr) const;
   CssParser* getCssParser() const { return cssParser.get(); }
   // Load or build the CSS rule cache on demand when the reader enables
   // publisher styles after opening a book with CSS loading skipped.
   bool ensureCssCache();
-  int resolveHrefToSpineIndex(const std::string& href) const;
+  int resolveHrefToSpineIndex(const std::string& href, int sourceSpineIndex) const;
 
   // AO3 Support
   bool hasAo3Info() const;

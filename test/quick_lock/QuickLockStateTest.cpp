@@ -3,6 +3,7 @@
 #include <cstdint>
 
 #include "ButtonShortcutController.h"
+#include "DoublePress.h"
 #include "QuickLockState.h"
 
 TEST(QuickLockState, NeverTimeoutDoesNotSleep) {
@@ -129,7 +130,8 @@ TEST(ButtonShortcutController, EveryChordActionConsumesBothReleaseOrders) {
       Action::Footnotes,        Action::FileBrowser,        Action::CreateClipping,
       Action::LookupWord,       Action::ToggleHomeButton,   Action::QuickActions,
       Action::ToggleFrontlight, Action::ToggleTouchscreen,  Action::Library,
-      Action::SelectChapter,    Action::RotateFlip,
+      Action::SelectChapter,    Action::RotateFlip,         Action::RotateCCW,
+      Action::RotateCW,
   };
 
   for (const auto action : actions) {
@@ -153,7 +155,8 @@ TEST(ButtonShortcutController, NavigationUpDownChordsFireOnceAndReleaseBothButto
   using Action = ButtonShortcutController::ChordAction;
   using Event = ButtonShortcutController::Event;
 
-  for (const auto action : {Action::Library, Action::SelectChapter, Action::RotateFlip}) {
+  for (const auto action :
+       {Action::Library, Action::SelectChapter, Action::RotateFlip, Action::RotateCCW, Action::RotateCW}) {
     for (const bool releaseUpFirst : {false, true}) {
       ButtonShortcutController controller;
       const auto started = controller.updateUpDown(1U, true, true, action, false);
@@ -257,4 +260,92 @@ TEST(ButtonShortcutController, ModalAndQuickLockBlockDisabledTouchRecovery) {
   EXPECT_EQ(locked.event, Event::None);
   EXPECT_TRUE(locked.consumeInput);
   EXPECT_TRUE(lockedController.isQuickLocked());
+}
+
+TEST(DoublePress, SingleFiresOnceAfterWindowIncludingClockWrap) {
+  DoublePress clicks;
+  using Event = DoublePress::Event;
+  constexpr uint32_t first = UINT32_MAX - 100;
+  EXPECT_EQ(clicks.update(first, false, true), Event::None);
+  EXPECT_EQ(clicks.update(first + 219, false, false), Event::None);
+  EXPECT_EQ(clicks.update(first + 220, false, false), Event::Single);
+  EXPECT_EQ(clicks.update(first + 221, false, false), Event::None);
+}
+
+TEST(DoublePress, SecondPressInWindowCanReleaseAfterWindow) {
+  DoublePress clicks;
+  using Event = DoublePress::Event;
+  EXPECT_EQ(clicks.update(1000, false, true), Event::None);
+  EXPECT_EQ(clicks.update(1219, true, false), Event::None);
+  EXPECT_EQ(clicks.update(1230, true, false), Event::None);
+  EXPECT_EQ(clicks.update(1350, false, true), Event::Double);
+  EXPECT_EQ(clicks.update(1650, false, false), Event::None);
+}
+
+TEST(DoublePress, JustOutsideWindowIsTwoSinglesAndCancelDropsPending) {
+  DoublePress clicks;
+  using Event = DoublePress::Event;
+  EXPECT_EQ(clicks.update(1000, false, true), Event::None);
+  EXPECT_EQ(clicks.update(1220, true, false), Event::None);
+  EXPECT_EQ(clicks.update(1230, false, true), Event::Single);
+  EXPECT_EQ(clicks.update(1450, false, false), Event::Single);
+  EXPECT_EQ(clicks.update(2000, false, true), Event::None);
+  EXPECT_EQ(clicks.update(2100, true, false), Event::None);
+  clicks.reset();  // A hold, chord, or context change invalidates both taps.
+  EXPECT_EQ(clicks.update(2400, false, false), Event::None);
+}
+
+TEST(DoublePress, QuickLockOnlyAcceptsMatchingDoublePressTrigger) {
+  ButtonShortcutController controller;
+  controller.toggleQuickLock(100, QuickLockTrigger::SideDownDouble);
+  EXPECT_FALSE(controller.tryUnlockWithTrigger(200, QuickLockTrigger::SideDownShort));
+  EXPECT_FALSE(controller.tryUnlockWithTrigger(200, QuickLockTrigger::SideUpDouble));
+  EXPECT_TRUE(controller.tryUnlockWithTrigger(200, QuickLockTrigger::SideDownDouble));
+}
+
+TEST(ButtonPressTiming, DefaultsPreserveDistinctExistingDurations) {
+  using namespace ButtonPressTiming;
+  EXPECT_EQ(LONG.effective(0, READER_LONG_MS), 600);
+  EXPECT_EQ(LONG.effective(0, POWER_LONG_MS), 400);
+  EXPECT_EQ(LONG.effective(0, BACK_LONG_MS), 1000);
+  EXPECT_EQ(DOUBLE.effective(0, DOUBLE_MS), 220);
+  EXPECT_EQ(DOUBLE.effective(0, HOME_DOUBLE_MS), 300);
+  EXPECT_EQ(LONG.effective(250, BACK_LONG_MS), 250);
+  EXPECT_EQ(LONG.effective(1200, POWER_LONG_MS), 1200);
+  EXPECT_EQ(DOUBLE.effective(150, HOME_DOUBLE_MS), 150);
+  EXPECT_EQ(DOUBLE.normalize(100), 0);
+  EXPECT_EQ(DOUBLE.normalize(140), 0);
+  EXPECT_EQ(DOUBLE.normalize(220), 220);
+}
+
+TEST(ButtonPressTiming, SliderNotchesRoundTripAndRejectInvalidValues) {
+  for (const auto range : {ButtonPressTiming::LONG, ButtonPressTiming::DOUBLE}) {
+    EXPECT_EQ(range.value(0), range.min);
+    EXPECT_EQ(range.value(range.maxIndex()), range.max);
+    EXPECT_EQ(range.value(range.defaultIndex()), 0);
+    EXPECT_EQ(range.value(range.defaultIndex() + 1), range.primaryDefault);
+    for (int i = 0; i <= range.maxIndex(); ++i) EXPECT_EQ(range.index(range.value(i)), i);
+    for (int invalid : {-1, 1, range.min - 1, range.min + 1, range.max + 1, 65536}) {
+      EXPECT_EQ(range.normalize(invalid), 0);
+      EXPECT_EQ(range.index(invalid), range.defaultIndex());
+    }
+  }
+}
+
+TEST(DoublePress, CustomWindowControlsBothSingleDeadlineAndSecondPress) {
+  using Event = DoublePress::Event;
+  for (const uint32_t window : {150u, 500u}) {
+    DoublePress clicks;
+    EXPECT_EQ(clicks.update(1000, false, true, window), Event::None);
+    EXPECT_EQ(clicks.update(1000 + window - 1, false, false, window), Event::None);
+    EXPECT_EQ(clicks.update(1000 + window, false, false, window), Event::Single);
+    EXPECT_EQ(clicks.update(1001 + window, false, false, window), Event::None);
+    EXPECT_EQ(clicks.update(3000, false, true, window), Event::None);
+    EXPECT_EQ(clicks.update(3000 + window - 1, true, false, window), Event::None);
+    EXPECT_EQ(clicks.update(3000 + window + 80, false, true, window), Event::Double);
+    EXPECT_EQ(clicks.update(5000, false, true, window), Event::None);
+    EXPECT_EQ(clicks.update(5000 + window, true, false, window), Event::None);
+    EXPECT_EQ(clicks.update(5000 + window + 50, false, true, window), Event::Single);
+    EXPECT_EQ(clicks.update(5000 + window * 2 + 50, false, false, window), Event::Single);
+  }
 }

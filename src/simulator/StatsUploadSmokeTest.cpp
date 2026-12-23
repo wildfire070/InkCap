@@ -44,6 +44,36 @@ void require(bool ok, const char* what) {
 }  // namespace
 
 void verifyStatsUploadContract() {
+  if (std::getenv("CROSSINK_STATS_TEST_DAILY_PROGRESS")) {
+    const char* server = std::getenv("CROSSINK_STATS_TEST_SERVER");
+    const char* user = std::getenv("CROSSINK_STATS_TEST_USER");
+    const char* password = std::getenv("CROSSINK_STATS_TEST_PASSWORD");
+    require(server && user && password, "daily progress test credentials");
+    KOREADER_STORE.setServerUrl(server);
+    KOREADER_STORE.setCredentials(user, password);
+    KOREADER_STORE.setSyncStats(true);
+    KOREADER_STORE.setMatchMethod(DocumentMatchMethod::FILENAME);
+    SETTINGS.trackReadingStats = 1;
+    ReadingSessionJournal::Session session;
+    const ReadingStatsDateTime points[] = {{{2026, 12, 17}, 23, 59, 20},
+                                           {{2026, 12, 17}, 23, 59, 40},
+                                           {{2026, 12, 18}, 0, 0, 0},
+                                           {{2026, 12, 18}, 0, 0, 20},
+                                           {{2026, 12, 18}, 0, 0, 40}};
+    const int16_t positions[] = {100, 200, 200, 350};
+    for (unsigned i = 0; i < 4; ++i) {
+      session.start(points[i], 48, positions[i]);
+      require(session.accept("/Daily Progress Fixture.epub", points[i + 1], 48, 20), "record daily progress");
+    }
+    require(session.flush(), "save daily progress");
+    require(ReadingSyncUpload::sessions(1) == StatsUploadClient::Result::Ok, "upload daily progress");
+    require(ReadingSessionJournal::uploadPending([](void*, const ReadingSessionJournal::Record&) { return false; },
+                                                 nullptr),
+            "daily progress journal acknowledged");
+    LOG_INF("SMOKE", "Daily print progress upload passed");
+    std::_Exit(0);
+  }
+
   if (const char* mode = std::getenv("CROSSINK_STATS_TEST_SLEEP")) {
     const char* server = std::getenv("CROSSINK_STATS_TEST_SERVER");
     const char* user = std::getenv("CROSSINK_STATS_TEST_USER");
@@ -680,6 +710,26 @@ struct SyncDiagnosticsSmokeTest {
       reader->performUpload();
       require(reader->state == KOReaderSyncActivity::SYNC_FAILED,
               "missing local position cannot enter the upload path");
+      require(reader->statusMessage == tr(STR_SYNC_LOCAL_POSITION_UNAVAILABLE),
+              "unreadable saved progress gives a recovery hint");
+      reader->localPositionUnavailable = false;
+      reader->localProgress.valid = true;
+      reader->remotePosition.valid = false;
+      reader->finishComparison(KOReaderSyncClient::OK);
+      require(reader->statusMessage == tr(STR_SYNC_REMOTE_POSITION_UNAVAILABLE),
+              "unmapped server position explains the book mismatch");
+      KOReaderSyncClient::lastHttpCode = 503;
+      reader->finishComparison(KOReaderSyncClient::SERVER_ERROR);
+      require(reader->statusMessage.find("503") != std::string::npos, "progress failure retains the server status");
+      reader->extrasAttempted = true;
+      reader->extrasResult.stats = StatsUploadClient::Result::Ok;
+      reader->extrasResult.clippings = StatsUploadClient::Result::Ok;
+      capture(portrait ? "progress-http-503-portrait" : "progress-http-503-landscape", *reader);
+      reader->statusMessage.clear();
+      capture(portrait ? "progress-no-reason-portrait" : "progress-no-reason-landscape", *reader);
+      KOReaderSyncClient::lastHttpCode = 0;
+      reader->localPositionUnavailable = true;
+      reader->localProgress.valid = false;
       reader->remotePosition.valid = true;
       reader->remotePosition.spineIndex = 0;
       reader->remotePosition.pageNumber = 12;

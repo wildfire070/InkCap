@@ -157,6 +157,9 @@ uint8_t enumDisplayIndexForWeb(const SettingInfo& setting, uint8_t rawValue) {
 
 bool isWebSettingAvailable(const SettingInfo& setting) {
   if (isTiltPageTurnSetting(setting) && !QuickActions::supportsTiltPageTurn()) return false;
+  // These on-device sliders include an explicit Default notch, not a raw millisecond range.
+  if (setting.nameId == StrId::STR_LONG_PRESS_DURATION || setting.nameId == StrId::STR_DOUBLE_PRESS_THRESHOLD)
+    return false;
   // The on-device time picker presents clock times, not raw half-hour indices.
   if (setting.nameId == StrId::STR_DARK_MODE_SCHEDULE || setting.nameId == StrId::STR_DARK_MODE_ON_AT ||
       setting.nameId == StrId::STR_DARK_MODE_OFF_AT)
@@ -2040,7 +2043,7 @@ void CrossPointWebServer::handleGetStatusBars() const {
             {StrId::STR_PROGRESS_BAR_THIN, StrId::STR_PROGRESS_BAR_MEDIUM, StrId::STR_PROGRESS_BAR_THICK});
   addLabels("hideOptions", {StrId::STR_OFF, StrId::STR_ON});
   JsonArray separators = doc["separators"].to<JsonArray>();
-  for (uint8_t i = 0; i < static_cast<uint8_t>(ReaderStatusBarSeparator::Count); ++i) {
+  for (uint8_t i = 0; i < static_cast<uint8_t>(ReaderStatusBarSeparator::None); ++i) {
     separators.add(readerStatusBarSeparatorGlyph(static_cast<ReaderStatusBarSeparator>(i)));
   }
   addLabels("textSizes", {StrId::STR_SMALL, StrId::STR_MEDIUM, StrId::STR_LARGE});
@@ -2086,6 +2089,7 @@ void CrossPointWebServer::handlePostStatusBars() {
         previousTop.progressBarThickness != bars.top.progressBarThickness ||
         (!doc["top"]["centered"].isUnbound() && previousTop.centered != bars.top.centered) ||
         (!doc["top"]["separator"].isUnbound() && previousTop.separator != bars.top.separator) ||
+        (!doc["top"]["alignedSeparator"].isUnbound() && previousTop.alignedSeparator != bars.top.alignedSeparator) ||
         (!doc["top"]["battery"].isUnbound() && previousTop.batteryStyle != bars.top.batteryStyle) ||
         SETTINGS.xtcStatusBarMode != bars.xtcMode) {
       SETTINGS.legacyXtcTopUsesBottom = 0;
@@ -2097,6 +2101,10 @@ void CrossPointWebServer::handlePostStatusBars() {
     if (doc["bottom"]["centered"].isUnbound()) bars.bottom.centered = SETTINGS.bottomReaderStatusBar.centered;
     if (doc["top"]["separator"].isUnbound()) bars.top.separator = previousTop.separator;
     if (doc["bottom"]["separator"].isUnbound()) bars.bottom.separator = SETTINGS.bottomReaderStatusBar.separator;
+    if (doc["top"]["alignedSeparator"].isUnbound()) bars.top.alignedSeparator = previousTop.alignedSeparator;
+    if (doc["bottom"]["alignedSeparator"].isUnbound()) {
+      bars.bottom.alignedSeparator = SETTINGS.bottomReaderStatusBar.alignedSeparator;
+    }
     if (doc["top"]["battery"].isUnbound()) bars.top.batteryStyle = previousTop.batteryStyle;
     if (doc["bottom"]["battery"].isUnbound()) bars.bottom.batteryStyle = SETTINGS.bottomReaderStatusBar.batteryStyle;
     SETTINGS.topReaderStatusBar = bars.top;
@@ -2136,7 +2144,8 @@ void CrossPointWebServer::handleGetSettings() const {
     doc.clear();
     doc["key"] = s.key;
     if (isSideButtonActionSetting(s)) {
-      const bool up = settingKeyIs(s, "sideButtonUpShort") || settingKeyIs(s, "sideButtonUpLong");
+      const bool up = settingKeyIs(s, "sideButtonUpShort") || settingKeyIs(s, "sideButtonUpLong") ||
+                      settingKeyIs(s, "sideButtonUpDouble");
       doc["name"] = sideButtonGroupLabel(up) + " " + I18N.get(s.nameId);
     } else {
       doc["name"] = I18N.get(s.nameId);
@@ -2153,7 +2162,7 @@ void CrossPointWebServer::handleGetSettings() const {
       }
       case SettingType::ENUM: {
         doc["type"] = "enum";
-        if (s.valuePtr == &CrossPointSettings::shortPwrBtn || s.valuePtr == &CrossPointSettings::longPwrBtn) {
+        if (isPowerButtonActionSetting(s)) {
           doc["footnotesIndex"] = enumDisplayIndexForWeb(s, CrossPointSettings::FOOTNOTES);
         } else if (s.valuePtr == &CrossPointSettings::longPressMenuAction ||
                    s.valuePtr == &CrossPointSettings::longPressBackAction) {
@@ -2403,7 +2412,12 @@ void CrossPointWebServer::handleGetOpdsServers() const {
     json.append(entry.useServerFilename ? ",\"useServerFilename\":true" : ",\"useServerFilename\":false");
     json.append(",\"downloadFolder\":");
     json.appendJsonString(entry.downloadFolder.c_str());
-    json.append(entry.password.empty() ? ",\"hasPassword\":false}" : ",\"hasPassword\":true}");
+    json.append(entry.password.empty() ? ",\"hasPassword\":false" : ",\"hasPassword\":true");
+    json.append(",\"customHeaderNames\":[");
+    json.appendJsonString(entry.customHeaders[0].name.c_str());
+    json.append(",");
+    json.appendJsonString(entry.customHeaders[1].name.c_str());
+    json.append("]}");
     json.flush();
     yield();
   }
@@ -2442,6 +2456,25 @@ void CrossPointWebServer::handlePostOpdsServer() {
   bool hasPasswordField = doc["password"].is<const char*>() || doc["password"].is<std::string>();
   std::string password = doc["password"] | std::string("");
 
+  const auto applyCustomHeaders = [&]() {
+    constexpr const char* keys[] = {"customHeader1", "customHeader2"};
+    const auto object = doc.as<JsonVariantConst>();
+    for (size_t i = 0; i < std::size(keys); ++i) {
+      if (!object[keys[i]].isUnbound()) opdsServer.customHeaders[i] = {};
+    }
+    for (size_t i = 0; i < std::size(keys); ++i) {
+      const auto value = object[keys[i]];
+      if (value.isUnbound()) continue;
+      if (!value.is<const char*>()) return false;
+      const auto line = value.as<JsonString>();
+      HttpHeader header;
+      if (!parseOpdsCustomHeader(std::string_view(line.c_str(), line.size()), header) ||
+          !opdsServer.setCustomHeader(i, std::move(header)))
+        return false;
+    }
+    return true;
+  };
+
   if (doc["index"].is<int>()) {
     int idx = doc["index"].as<int>();
     if (idx < 0 || idx >= static_cast<int>(OPDS_STORE.getCount())) {
@@ -2456,12 +2489,19 @@ void CrossPointWebServer::handlePostOpdsServer() {
     if (existing) {
       opdsServer.filenameFormat = existing->filenameFormat;
       opdsServer.useServerFilename = existing->useServerFilename;
+      if (existing->url.empty() || existing->url == opdsServer.url ||
+          sameOpdsServerOrigin(existing->url, opdsServer.url))
+        opdsServer.customHeaders = existing->customHeaders;
     }
     if (!applyOpdsFilenameSettings(doc.as<JsonVariantConst>(), opdsServer)) {
       server->send(400, "text/plain", "Invalid server filename option");
       return;
     }
     if (existing && !hasDownloadFolder) opdsServer.downloadFolder = existing->downloadFolder;
+    if (!applyCustomHeaders()) {
+      server->send(400, "text/plain", "Invalid or duplicate custom HTTP header. Use Header-Name: value.");
+      return;
+    }
     opdsServer.password = password;
     if (!OPDS_STORE.updateServer(static_cast<size_t>(idx), opdsServer)) {
       server->send(500, "text/plain", "Could not save OPDS server");
@@ -2471,6 +2511,10 @@ void CrossPointWebServer::handlePostOpdsServer() {
   } else {
     if (!applyOpdsFilenameSettings(doc.as<JsonVariantConst>(), opdsServer)) {
       server->send(400, "text/plain", "Invalid server filename option");
+      return;
+    }
+    if (!applyCustomHeaders()) {
+      server->send(400, "text/plain", "Invalid or duplicate custom HTTP header. Use Header-Name: value.");
       return;
     }
     opdsServer.password = password;

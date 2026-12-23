@@ -41,6 +41,7 @@ with tempfile.TemporaryDirectory(prefix="crossink-image-revision-") as directory
 #include <cstdint>
 #include <set>
 #include <string>
+#include <string_view>
 #include "lib/GfxRenderer/ImageToneProfile.h"
 constexpr int kDefaultThumbHeight = 180;
 constexpr char kWidthPlaceholder[] = "[WIDTH]";
@@ -60,7 +61,11 @@ struct RecentBook {
 };
 namespace FsHelpers {
 bool hasEpubExtension(const std::string& path) { return path.ends_with(".epub"); }
+bool hasJpgExtension(std::string_view path) { return path.ends_with(".jpg") || path.ends_with(".jpeg"); }
 }
+// Host build has no PSRAM, matching this test's own expectation that JPEGs
+// still produce the plain (non-JPEG-specific) cache suffix.
+bool psramHeapAvailable() { return false; }
 struct {
   std::set<std::string> files;
   bool exists(const char* path) const { return files.contains(path); }

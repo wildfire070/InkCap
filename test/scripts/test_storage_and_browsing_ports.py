@@ -21,7 +21,7 @@ with tempfile.TemporaryDirectory(prefix='crossink-storage-browsing-') as tmp:
     (tmp / 'Production.inc').write_text('\n'.join(parts))
     executable = tmp / 'test'
     subprocess.run(['c++', '-std=c++20', '-Wall', '-Wextra', '-Werror',
-                    '-fsanitize=address,undefined', '-I' + str(tmp),
+                    '-fsanitize=address,undefined', '-I' + str(tmp), '-I' + str(ROOT / 'src'),
                     str(ROOT / 'test/storage_and_browsing/StorageAndBrowsingTest.cpp'),
                     '-o', str(executable)], check=True)
     subprocess.run([str(executable)], check=True)

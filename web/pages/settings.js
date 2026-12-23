@@ -181,7 +181,7 @@ let allSettings = [];
   function updateSettingsVisibility() {
     const pwrBtnFootnoteBackRow = document.getElementById('row-setting-pwrBtnFootnoteBack');
     if (pwrBtnFootnoteBackRow) {
-      const footnoteActionSelected = ['shortPwrBtn', 'longPwrBtn', 'longPressMenuAction', 'longPressBackAction']
+      const footnoteActionSelected = ['shortPwrBtn', 'longPwrBtn', 'doublePwrBtn', 'longPressMenuAction', 'longPressBackAction']
         .some(key => {
           const setting = allSettings.find(item => item.key === key);
           return setting && getControlValue(key) === setting.footnotesIndex;
@@ -196,7 +196,7 @@ let allSettings = [];
 
   function handleSettingChanged(key) {
     syncQuickResumeTimeoutForSleepScreen(key === 'sleepScreen', key === 'quickResumeSleepScreen');
-    if (key === 'shortPwrBtn' || key === 'longPwrBtn' || key === 'longPressMenuAction' ||
+    if (key === 'shortPwrBtn' || key === 'longPwrBtn' || key === 'doublePwrBtn' || key === 'longPressMenuAction' ||
         key === 'longPressBackAction') {
       updateSettingsVisibility();
     }
@@ -361,9 +361,13 @@ let allSettings = [];
     html += statusBarRow(labels.centered, statusBarSelect('bar-' + position + '-centered',
       statusBars.hideOptions.map(function(label, index) { return { value: index, label: label }; }),
       bar.centered ? 1 : 0, 'statusBarChanged()'));
+    const glyphs = statusBars.separators.map(function(glyph, index) { return { value: index, label: glyph }; });
+    const off = statusBars.separators.length;
     html += statusBarRow(labels.separator, statusBarSelect('bar-' + position + '-separator',
-      statusBars.separators.map(function(glyph, index) { return { value: index, label: glyph }; }),
-      Number(bar.separator), 'statusBarChanged()'), 'bar-' + position + '-separator-row');
+      glyphs, Number(bar.separator), 'statusBarChanged()'), 'bar-' + position + '-separator-row');
+    html += statusBarRow(labels.separator, statusBarSelect('bar-' + position + '-alignedSeparator',
+      glyphs.concat([{ value: off, label: statusBars.hideOptions[0] }]),
+      Number(bar.alignedSeparator ?? off), 'statusBarChanged()'), 'bar-' + position + '-aligned-separator-row');
     html += '<div class="status-bar-preview" id="bar-' + position + '-preview"></div></div>';
     return html;
   }
@@ -399,14 +403,15 @@ let allSettings = [];
       thickness: Number(document.getElementById('bar-' + position + '-thickness').value),
       hidden: document.getElementById('bar-' + position + '-hidden').value === '1',
       centered: document.getElementById('bar-' + position + '-centered').value === '1',
-      separator: Number(document.getElementById('bar-' + position + '-separator').value)
+      separator: Number(document.getElementById('bar-' + position + '-separator').value),
+      alignedSeparator: Number(document.getElementById('bar-' + position + '-alignedSeparator').value)
     };
   }
 
   function updateStatusBarPreview(position) {
     const bar = readStatusBarForm(position);
-    // The separator only applies to a centered bar.
     document.getElementById('bar-' + position + '-separator-row').style.display = bar.centered ? '' : 'none';
+    document.getElementById('bar-' + position + '-aligned-separator-row').style.display = bar.centered ? 'none' : '';
     if (bar.hidden) {
       document.getElementById('bar-' + position + '-preview').innerHTML = '';
       return;
@@ -427,10 +432,12 @@ let allSettings = [];
         '<span>' + joined + '</span></div>' + (position === 'bottom' ? progress : '');
       return;
     }
-    const right = [4, 5, 6].map(slot).filter(Boolean).join(' &nbsp; ');
+    const alignedGlyph = statusBars.separators[bar.alignedSeparator];
+    const joiner = alignedGlyph ? ' ' + escapeHtml(alignedGlyph) + ' ' : ' &nbsp; ';
+    const right = [4, 5, 6].map(slot).filter(Boolean).join(joiner);
     document.getElementById('bar-' + position + '-preview').innerHTML =
       (position === 'top' ? progress : '') + '<div class="status-bar-preview-items"><span>' +
-      [slot(0), slot(1), slot(2)].filter(Boolean).join(' &nbsp; ') + '</span><span>' + slot(3) +
+      [slot(0), slot(1), slot(2)].filter(Boolean).join(joiner) + '</span><span>' + slot(3) +
       '</span><span>' + right + '</span></div>' + (position === 'bottom' ? progress : '');
   }
 
@@ -646,6 +653,17 @@ let allSettings = [];
     } catch (error) { showMessage('Error: ' + error.message, true); }
   }
 
+  function renderOpdsCustomHeader(srv, id, slot) {
+    const prefix = 'opds-header-' + slot + '-' + id;
+    const name = (srv.customHeaderNames || [])[slot - 1];
+    return '<div class="setting-row">' +
+      '<label class="setting-name" for="' + prefix + '">Custom Header ' + slot + '</label>' +
+      '<span class="setting-control"><input type="password" autocomplete="off" maxlength="162" id="' + prefix +
+        '" placeholder="' + escapeHtml(name ? name + ': (unchanged)' : 'Header-Name: value') + '">' +
+      (name ? ' <label><input type="checkbox" id="' + prefix + '-clear"> Clear</label>' : '') +
+      '</span></div>';
+  }
+
   function renderOpdsServer(srv, idx) {
     const isNew = idx === -1;
     const id = isNew ? 'new' : idx;
@@ -666,6 +684,8 @@ let allSettings = [];
         '<span class="setting-name">Password</span>' +
         '<span class="setting-control"><input type="password" id="opds-pass-' + id + '" placeholder="' + (srv.hasPassword ? '(unchanged)' : '') + '"></span>' +
       '</div>' +
+      renderOpdsCustomHeader(srv, id, 1) +
+      renderOpdsCustomHeader(srv, id, 2) +
       '<div class="setting-row">' +
         '<span class="setting-name">Filename</span>' +
         '<span class="setting-control"><select id="opds-filename-' + id + '">' +
@@ -763,6 +783,14 @@ let allSettings = [];
     // omitting it tells the server to keep the existing password.
     const pass = document.getElementById('opds-pass-' + id).value;
     if (pass) data.password = pass;
+    for (let slot = 1; slot <= 2; ++slot) {
+      const prefix = 'opds-header-' + slot + '-' + id;
+      const line = document.getElementById(prefix).value;
+      const clear = document.getElementById(prefix + '-clear');
+      if (clear && clear.checked) data['customHeader' + slot] = '';
+      else if (line) data['customHeader' + slot] = line;
+    }
+
     if (idx >= 0) data.index = idx;
 
     try {

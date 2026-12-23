@@ -255,7 +255,8 @@ bool isValidQuickActionSlot(const uint8_t action) {
          action == CrossPointSettings::PREVIOUS_PAGE || action == CrossPointSettings::NEARBY_POSITION_SYNC ||
          action == CrossPointSettings::LIBRARY || action == CrossPointSettings::HOME_READER ||
          action == CrossPointSettings::BACK_HOME || action == CrossPointSettings::SELECT_CHAPTER ||
-         action == CrossPointSettings::TOGGLE_PAGE_TURN_GESTURES || action == CrossPointSettings::ROTATE_FLIP;
+         action == CrossPointSettings::TOGGLE_PAGE_TURN_GESTURES || action == CrossPointSettings::ROTATE_FLIP ||
+         action == CrossPointSettings::ROTATE_CCW || action == CrossPointSettings::ROTATE_CW;
 }
 
 uint8_t migrateTiltDirectionValue(const uint8_t direction) {
@@ -305,6 +306,8 @@ bool CrossPointSettings::isTwoFingerSwipeActionAvailable(const uint8_t action, c
     case TWO_FINGER_SWIPE_NOT_SET:
     case TWO_FINGER_SWIPE_BACK_HOME:
     case TWO_FINGER_SWIPE_HOME_READER:
+    case TWO_FINGER_SWIPE_ROTATE_CCW:
+    case TWO_FINGER_SWIPE_ROTATE_CW:
     case TWO_FINGER_SWIPE_SELECT_CHAPTER:
     case TWO_FINGER_SWIPE_TOGGLE_PAGE_TURN_GESTURES:
     case TWO_FINGER_SWIPE_NEXT_CHAPTER:
@@ -641,6 +644,15 @@ bool CrossPointSettings::fromJson(JsonVariantConst doc, bool importingCrossPoint
     }
 
     if (info.value16Ptr) {
+      if (info.value16Ptr == &CrossPointSettings::longPressDurationMs ||
+          info.value16Ptr == &CrossPointSettings::doublePressThresholdMs) {
+        const auto range = info.value16Ptr == &CrossPointSettings::longPressDurationMs ? ButtonPressTiming::LONG
+                                                                                       : ButtonPressTiming::DOUBLE;
+        const int raw = doc[info.key] | 0;
+        this->*(info.value16Ptr) = range.normalize(raw);
+        needsResave |= raw != this->*(info.value16Ptr);
+        return;
+      }
       const uint16_t fieldDefault = this->*(info.value16Ptr);
       uint16_t value = doc[info.key] | fieldDefault;
       if (info.type == SettingType::VALUE) {
@@ -660,7 +672,12 @@ bool CrossPointSettings::fromJson(JsonVariantConst doc, bool importingCrossPoint
     const uint8_t importDefault = info.valuePtr == &CrossPointSettings::tiltSensitivity
                                       ? static_cast<uint8_t>(TiltSensitivity::NORMAL)
                                       : fieldDefault;
-    uint8_t value = doc[info.key] | importDefault;
+    uint8_t valueDefault = importDefault;
+    if (info.valuePtr == &CrossPointSettings::pageTurnLeft || info.valuePtr == &CrossPointSettings::pageTurnUp)
+      valueDefault = PAGE_DIRECTION_PREVIOUS;
+    if (info.valuePtr == &CrossPointSettings::pageTurnRight || info.valuePtr == &CrossPointSettings::pageTurnDown)
+      valueDefault = PAGE_DIRECTION_NEXT;
+    uint8_t value = doc[info.key] | valueDefault;
     // CrossPoint stores normal spacing as 100%; CrossInk stores it as level 0.
     // Keep native CrossInk levels intact, including files at the legacy path.
     if (importingCrossPoint && info.valuePtr == &CrossPointSettings::wordSpacing && value == 100) {
@@ -690,7 +707,7 @@ bool CrossPointSettings::fromJson(JsonVariantConst doc, bool importingCrossPoint
                !(strcmp(info.key, "fontSize") == 0 && doc["sdFontFamilyName"].is<const char*>() &&
                  doc["sdFontFamilyName"].as<const char*>()[0] != '\0' && value >= MIN_READER_FONT_POINT_SIZE) &&
                !isEnumRawValueAllowed(info, value)) {
-      value = defaultEnumRawValue(info, importDefault);
+      value = defaultEnumRawValue(info, valueDefault);
       needsResave = true;
     } else if (info.type == SettingType::TOGGLE) {
       value = clamp(value, 2, fieldDefault);
@@ -851,6 +868,10 @@ bool CrossPointSettings::fromJson(JsonVariantConst doc, bool importingCrossPoint
   if (!gpio.hasHomeKey()) {
     if (shortPwrBtn == TOGGLE_HOME_BUTTON_IN_READER) {
       shortPwrBtn = IGNORE;
+      needsResave = true;
+    }
+    if (doublePwrBtn == TOGGLE_HOME_BUTTON_IN_READER) {
+      doublePwrBtn = IGNORE;
       needsResave = true;
     }
     if (longPwrBtn == TOGGLE_HOME_BUTTON_IN_READER) {
@@ -1367,7 +1388,8 @@ void CrossPointSettings::setReaderStatusBar(const ReaderStatusBarPosition positi
         topReaderStatusBar.progressBar != config.progressBar ||
         topReaderStatusBar.progressBarThickness != config.progressBarThickness ||
         topReaderStatusBar.batteryStyle != config.batteryStyle || topReaderStatusBar.centered != config.centered ||
-        topReaderStatusBar.separator != config.separator) {
+        topReaderStatusBar.separator != config.separator ||
+        topReaderStatusBar.alignedSeparator != config.alignedSeparator) {
       legacyXtcTopUsesBottom = 0;
     }
     topReaderStatusBar = config;
@@ -1425,6 +1447,7 @@ ReaderRenderSpec CrossPointSettings::readerRenderSpec(const uint16_t viewportWid
   spec.focusReadingEnabled = focusReadingEnabled != 0;
   spec.guideReadingEnabled = guideReadingEnabled != 0;
   spec.ruled = ruledLines != 0;
+  spec.autoFitLineSpacing = epubAutoFitLineSpacing != 0;
   spec.wordSpacing = wordSpacing;
   spec.characterSpacing = characterSpacingLevel(characterSpacing);
   spec.renderMode = renderMode;

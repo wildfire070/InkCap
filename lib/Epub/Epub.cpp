@@ -15,6 +15,7 @@
 #include <Serialization.h>
 #include <Utf8.h>
 #include <ZipFile.h>
+#include <expat.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
 
@@ -862,6 +863,198 @@ void Epub::releaseCssFileList() {
   std::vector<std::string>().swap(cssFiles);
 }
 
+Epub::CssFileResult Epub::parseCssFile(CssParser& parser, const std::string& cssPath,
+                                       const std::string& tmpCssPath) const {
+  FsFile file;
+  if (!Storage.openFileForWrite("EBP", tmpCssPath, file)) {
+    LOG_ERR("EBP", "Could not create temporary CSS file");
+    return CssFileResult::IoError;
+  }
+  const bool read = readItemContentsToStream(cssPath, file, 1024);
+  const bool closed = file.close();
+  if (!read || !closed || !Storage.openFileForRead("EBP", tmpCssPath, file)) {
+    LOG_ERR("EBP", "Could not stage CSS: %s", cssPath.c_str());
+    Storage.remove(tmpCssPath.c_str());
+    return CssFileResult::IoError;
+  }
+  const auto slash = cssPath.find_last_of('/');
+  const auto base = slash == std::string::npos ? std::string_view{} : std::string_view(cssPath).substr(0, slash + 1);
+  const bool parsed = parser.loadFromStream(file, base);
+  file.close();
+  Storage.remove(tmpCssPath.c_str());
+  return parsed ? CssFileResult::Parsed : CssFileResult::ParseError;
+}
+
+namespace {
+struct ChapterStylesheets {
+  XML_Parser parser;
+  std::string_view base;
+  std::vector<std::string> paths;
+  size_t pathBytes = 0;
+  bool inHead = false;
+  bool finished = false;
+  bool tooMany = false;
+
+  static bool hasToken(std::string_view values, std::string_view token) {
+    while (true) {
+      const auto first = values.find_first_not_of(" \r\n\t");
+      if (first == std::string_view::npos) return false;
+      values.remove_prefix(first);
+      const auto end = values.find_first_of(" \r\n\t");
+      const auto word = values.substr(0, end);
+      if (word.size() == token.size() && strncasecmp(word.data(), token.data(), token.size()) == 0) return true;
+      if (end == std::string_view::npos) return false;
+      values.remove_prefix(end);
+    }
+  }
+
+  void stop() {
+    finished = true;
+    XML_StopParser(parser, XML_FALSE);
+  }
+
+  static void start(void* context, const char* tag, const char** attributes) {
+    auto& self = *static_cast<ChapterStylesheets*>(context);
+    if (strcmp(tag, "head") == 0) self.inHead = true;
+    if (strcmp(tag, "body") == 0) self.stop();
+    if (!self.inHead || strcmp(tag, "link") != 0) return;
+    std::string_view rel, href, type;
+    for (auto attr = attributes; attr && *attr; attr += 2) {
+      if (strcmp(attr[0], "rel") == 0) rel = attr[1];
+      if (strcmp(attr[0], "href") == 0) href = attr[1];
+      if (strcmp(attr[0], "type") == 0) type = attr[1];
+    }
+    if (!hasToken(rel, "stylesheet") || hasToken(rel, "alternate") ||
+        (!type.empty() && strcasecmp(type.data(), "text/css") != 0))
+      return;
+    const auto first = href.find_first_not_of(" \r\n\t");
+    if (first == std::string_view::npos) return;
+    href = href.substr(first, href.find_last_not_of(" \r\n\t") - first + 1);
+    href = href.substr(0, href.find_first_of("?#"));
+    // Only ZIP-local links. Never fetch an external stylesheet.
+    if (href.empty() || href.starts_with("//") || href.find(':') != std::string_view::npos) return;
+    if (href.size() > 1024 || self.paths.size() >= 64 || self.pathBytes + href.size() + self.base.size() > 8192) {
+      self.tooMany = true;
+      self.stop();
+      return;
+    }
+    auto path = FsHelpers::normalisePath(FsHelpers::decodeUriEscapes(
+        href.front() == '/' ? std::string(href.substr(1)) : std::string(self.base) + std::string(href)));
+    if (path.empty() || path.find('\0') != std::string::npos) return;
+    // Retain duplicates: A, B, A may have a different cascade from A, B.
+    self.pathBytes += path.size();
+    self.paths.push_back(std::move(path));
+  }
+
+  static void end(void* context, const char* tag) {
+    if (strcmp(tag, "head") == 0) static_cast<ChapterStylesheets*>(context)->stop();
+  }
+};
+}  // namespace
+
+std::unique_ptr<CssParser> Epub::loadChapterCss(const std::string& htmlPath, const std::string& chapterHref,
+                                                const CssParser::CacheLoadMode mode, size_t fullSize,
+                                                const ExtendChapterCssInput extend, void* context) const {
+  FsFile html;
+  if (!Storage.openFileForRead("EBP", htmlPath, html)) return nullptr;
+  if (!extend) fullSize = html.size();
+
+  const auto slash = chapterHref.find_last_of('/');
+  const auto base =
+      slash == std::string::npos ? std::string_view{} : std::string_view(chapterHref).substr(0, slash + 1);
+  ChapterStylesheets links{XML_ParserCreate(nullptr), base, {}};
+  if (!links.parser) {
+    LOG_ERR("EBP", "Could not allocate XHTML stylesheet probe");
+    html.close();
+    return nullptr;
+  }
+  XML_SetUserData(links.parser, &links);
+  XML_SetElementHandler(links.parser, ChapterStylesheets::start, ChapterStylesheets::end);
+  bool readOk = true;
+  size_t position = 0;
+  constexpr size_t probeChunk = 1024;
+  while (!links.finished && position < fullSize && !cancelled()) {
+    const auto wanted = std::min(probeChunk, fullSize - position);
+    if (html.size() - position < wanted && extend) {
+      html.close();
+      if (!extend(context, position + wanted) || !Storage.openFileForRead("EBP", htmlPath, html) ||
+          !html.seek(position)) {
+        readOk = false;
+        break;
+      }
+    }
+    void* buffer = XML_GetBuffer(links.parser, static_cast<int>(wanted));
+    if (!buffer || html.read(buffer, wanted) != static_cast<int>(wanted)) {
+      readOk = false;
+      break;
+    }
+    position += wanted;
+    if (XML_ParseBuffer(links.parser, static_cast<int>(wanted), position == fullSize) == XML_STATUS_ERROR) {
+      // Match the reader's malformed-markup salvage: retain only links already
+      // seen in this document, never fall back to rules from another chapter.
+      readOk = XML_GetErrorCode(links.parser) != XML_ERROR_NO_MEMORY;
+      break;
+    }
+  }
+  XML_ParserFree(links.parser);
+  html.close();
+  if (!readOk || cancelled()) {
+    LOG_ERR("EBP", "Could not read XHTML stylesheet links: %s", chapterHref.c_str());
+    return nullptr;
+  }
+  if (links.tooMany) LOG_ERR("EBP", "XHTML stylesheet link limit reached: %s", chapterHref.c_str());
+  if (links.paths.empty()) {
+    // An empty parser still enables inline style attributes.
+    return makeCssParserNoThrow({});
+  }
+
+  // Share the compiled sheet set across chapters with the same links in the
+  // same order. Include separators so differently split path lists cannot alias.
+  uint64_t hash = 14695981039346656037ULL;
+  for (const auto& path : links.paths) {
+    for (const unsigned char byte : path) hash = (hash ^ byte) * 1099511628211ULL;
+    hash *= 1099511628211ULL;
+  }
+  CssCacheSource::Identity source{};
+  if (CssCacheSource::read(filepath, CssParser::CSS_CACHE_VERSION, CssParser::maxSourceBytes(), source)) {
+    for (const auto value : source) hash = (hash ^ value) * 1099511628211ULL;
+  }
+  char suffix[17];
+  snprintf(suffix, sizeof(suffix), "%016llx", static_cast<unsigned long long>(hash));
+  const auto cacheDir = cachePath + "/chapter_css/" + suffix;
+  auto parser = makeCssParserNoThrow(cacheDir);
+  if (!parser) return nullptr;
+  // Avoid a second full validation pass over the stylesheet on the warm path.
+  if (parser->hasCache()) {
+    if (parser->loadFromCache(mode)) return parser;
+    if (parser->inspectCache() != CssParser::CacheStatus::Invalid) return nullptr;
+  }
+  if (!Storage.exists(cacheDir.c_str()) && !Storage.mkdir(cacheDir.c_str())) {
+    LOG_ERR("EBP", "Could not create chapter CSS cache directory");
+    return nullptr;
+  }
+  parser->allowDiskCompilation();
+  const auto tmpCss = cacheDir + "/.tmp.css";
+  for (const auto& path : links.paths) {
+    if (cancelled()) return nullptr;
+    size_t size = 0;
+    // Broken links and oversized resources must not make the chapter unreadable.
+    if (!getItemSize(path, &size) || size > CssParser::maxSourceBytes()) continue;
+    if (ESP.getFreeHeap() < 64U * 1024U) parser->spillParsedRulesForHeap();
+    if (ESP.getFreeHeap() < 64U * 1024U) {
+      LOG_ERR("EBP", "Insufficient heap for chapter CSS compilation");
+      return nullptr;
+    }
+    if (parseCssFile(*parser, path, tmpCss) != CssFileResult::Parsed) {
+      if (!parser->ruleLimitReached()) return nullptr;
+      break;
+    }
+  }
+  if (cancelled() || !parser->saveToCache(!parser->ruleLimitReached())) return nullptr;
+  if (!parser->loadFromCache(mode)) return nullptr;
+  return parser;
+}
+
 Epub::CssParseStatus Epub::parseCssFiles(const bool forceRebuild, const bool preserveExistingPartialOnFailure) const {
   const size_t maxCssFileSize = CssParser::maxSourceBytes();
   // Minimum heap required before attempting CSS parsing
@@ -1251,9 +1444,8 @@ bool Epub::load(const bool buildIfMissing, const bool skipLoadingCss, const XLoc
     // resident pins tens of KB for the whole reading session (more on warm resume into
     // an already-cached chapter, where createSectionFile never runs to clear it).
     cssParser->clear();
-    if (xLocationLoadMode == XLocationLoadMode::Immediate) {
-      loadXLocations();
-    }
+    if (xLocationLoadMode == XLocationLoadMode::Immediate) loadXLocations();
+    if (xLocationLoadMode == XLocationLoadMode::Reader) loadReaderManifests();
 
     backfillBookIds();
 
@@ -1384,7 +1576,7 @@ bool Epub::load(const bool buildIfMissing, const bool skipLoadingCss, const XLoc
   }
 
   // Build final book.bin
-  if (!bookMetadataCache->buildBookBin(filepath, bookMetadata, cancellation)) {
+  if (!bookMetadataCache->buildBookBin(filepath, bookMetadata, cancellation, &zipDirectoryCache)) {
     LOG_ERR("EBP", "Could not update mappings and sizes");
     if (bookMetadataCache->failedForLowMemory()) {
       lastLoadFailure = OpenFailure::OutOfMemory;
@@ -1412,6 +1604,10 @@ bool Epub::load(const bool buildIfMissing, const bool skipLoadingCss, const XLoc
       LOG_ERR("EBP", "CSS cache build failed; leaving any existing section caches in place");
     }
     releaseCssFileList();
+  } else {
+    // A rebuilt spine can invalidate old chapter layouts even when the
+    // current font does not need a whole-book stylesheet cache.
+    Storage.removeDir((cachePath + "/layout").c_str());
   }
 
   // Reload the cache from disk so it's in the correct state
@@ -1425,9 +1621,8 @@ bool Epub::load(const bool buildIfMissing, const bool skipLoadingCss, const XLoc
     return false;
   }
 
-  if (xLocationLoadMode == XLocationLoadMode::Immediate) {
-    loadXLocations();
-  }
+  if (xLocationLoadMode == XLocationLoadMode::Immediate) loadXLocations();
+  if (xLocationLoadMode == XLocationLoadMode::Reader) loadReaderManifests();
 
   // Global Library: Generate/Fix extended metadata sidecar (FanFicFare ao3WorkId or AO3-download preface)
   if (!skipScraping) {
@@ -1629,7 +1824,7 @@ bool Epub::hasCoverImage() const {
 }
 
 std::string Epub::getCoverBmpPath(bool cropped, ImageToneProfile toneProfile) const {
-  const auto coverFileName = std::string("cover") + (cropped ? "_crop" : "") + coverToneSuffix(toneProfile);
+  const auto coverFileName = std::string("cover") + (cropped ? "_crop" : "") + imageTone::cacheSuffix(toneProfile);
   return cachePath + "/" + coverFileName + "_v2.bmp";
 }
 
@@ -2517,7 +2712,12 @@ bool Epub::ensureOptimizerImageIndex() {
     optimizerManifestAbsent = true;
     return false;
   }
-  if (!identity.uncompressedSize || identity.uncompressedSize > kOptimizerManifestMaxBytes) return false;
+  return prepareOptimizerIndex(identity.crc32, identity.uncompressedSize);
+}
+
+bool Epub::prepareOptimizerIndex(uint32_t crc, uint32_t size) {
+  if (!size || size > kOptimizerManifestMaxBytes) return false;
+  const ZipFile::EntryIdentity identity{crc, 0, size, true};
   const std::string path = cachePath + "/optimizer-images.idx";
   const std::string temp = path + ".tmp";
   const std::string manifest = path + ".manifest.tmp";
@@ -2620,6 +2820,118 @@ bool Epub::ensureOptimizerImageIndex() {
   return ok;
 }
 
+// Reader-only, on a fresh open. A missing optional ZIP member can
+// otherwise cost a full directory scan on every wake. Never persist decrypted data.
+void Epub::loadReaderManifests() {
+  CssCacheSource::Identity source{};
+  if (decryptor || !CssCacheSource::read(filepath, 1, kXLocationsMaxBytes, source)) {
+    loadXLocations();
+    ensureOptimizerImageIndex();
+    return;
+  }
+  const auto path = cachePath + "/reader-manifests.bin";
+  // Source identity, optimizer presence, location length, checksum over header and payload.
+  using Header = std::array<uint32_t, 9>;
+  Header header{};
+  auto checksum = [&header](const uint8_t* data) {
+    const auto crc = OptimizerFormat::crc(0, reinterpret_cast<const uint8_t*>(header.data()), 8 * sizeof(uint32_t));
+    return data ? OptimizerFormat::crc(crc, data, header[7]) : crc;
+  };
+  FsFile file;
+  if (Storage.openFileForRead("EBP", path, file)) {
+    if (file.read(header.data(), sizeof(header)) == sizeof(header) &&
+        std::equal(source.begin(), source.end(), header.begin()) && header[6] <= 1 &&
+        header[7] <= kXLocationsMaxBytes && file.size() == sizeof(header) + header[7]) {
+      const size_t size = header[7];
+      auto* data = size ? static_cast<uint8_t*>(malloc(size + 1)) : nullptr;
+      const bool valid =
+          (!size || (data && file.read(data, size) == static_cast<int>(size))) && checksum(data) == header[8];
+      file.close();
+      if (valid) {
+        optimizerManifestAbsent = !header[6];
+        if (data) {
+          data[size] = 0;
+          parseLocations(data, size);
+        }
+        ensureOptimizerImageIndex();
+        return;
+      }
+      free(data);
+    } else {
+      file.close();
+    }
+  }
+
+  // Cold opens already have a validated directory in PSRAM on supported
+  // devices. A miss while it stays resident needs no second SD scan.
+  if (zipDirectoryCache.bytes) {
+    ZipFile zip(filepath, &zipDirectoryCache);
+    size_t ignored = 0;
+    const bool absent = zip.open() && !zip.getInflatedFileSize(kOptimizerManifestPath, &ignored) &&
+                        !zip.getInflatedFileSize(kXLocationsPath, &ignored) && zipDirectoryCache.bytes;
+    zip.close();
+    if (absent) {
+      optimizerManifestAbsent = true;
+      header = {};
+      std::copy(source.begin(), source.end(), header.begin());
+      header[8] = checksum(nullptr);
+      pendingManifestHeader = header;
+      return;
+    }
+  }
+
+  // Probe both paths together. Never record an I/O failure as absence.
+  const auto target = [](const char* name, uint16_t index) {
+    const auto n = static_cast<uint16_t>(strlen(name));
+    return ZipFile::EntryTarget{ZipFile::fnvHash64(name, n), n, index, name};
+  };
+  ZipFile::EntryTarget targets[] = {target(kOptimizerManifestPath, 0), target(kXLocationsPath, 1)};
+  if (targets[0].hash > targets[1].hash) std::swap(targets[0], targets[1]);
+  ZipFile::EntryIdentity entries[2]{};
+  const int hits =
+      ZipFile(filepath, &zipDirectoryCache).fillEntryIdentities(targets, 2, entries, 2, UINT16_MAX, UINT32_MAX);
+  if (hits != int(entries[0].found) + int(entries[1].found)) {
+    loadXLocations();
+    ensureOptimizerImageIndex();
+    return;
+  }
+  optimizerManifestAbsent = !entries[0].found;
+  size_t size = 0;
+  uint8_t* data = nullptr;
+  if (entries[1].found) {
+    if (entries[1].uncompressedSize && entries[1].uncompressedSize <= kXLocationsMaxBytes)
+      data = readItemContentsToBytes(kXLocationsPath, &size, true);
+    if (!data || size != entries[1].uncompressedSize || OptimizerFormat::crc(0, data, size) != entries[1].crc32) {
+      free(data);
+      loadXLocations();
+      ensureOptimizerImageIndex();
+      return;
+    }
+  }
+  std::copy(source.begin(), source.end(), header.begin());
+  header[6] = entries[0].found;
+  header[7] = size;
+  header[8] = checksum(data);
+  if (data) {
+    // Save while we own the bytes so the reader doesn't retain a second copy.
+    writeManifestCache(header, data);
+    parseLocations(data, size);
+  } else {
+    pendingManifestHeader = header;
+  }
+  if (entries[0].found) prepareOptimizerIndex(entries[0].crc32, entries[0].uncompressedSize);
+}
+
+void Epub::writeManifestCache(const std::array<uint32_t, 9>& header, const uint8_t* data) const {
+  const auto path = cachePath + "/reader-manifests.bin";
+  FsFile file;
+  if (!Storage.openFileForWrite("EBP", path, file)) return;
+  const size_t size = header[7];
+  const bool written = file.write(header.data(), sizeof(header)) == sizeof(header) &&
+                       (!size || (data && file.write(data, size) == size));
+  if (!file.close() || !written) Storage.remove(path.c_str());
+}
+
 bool Epub::loadXLocations() {
   locationSpine.reset();
   locationSpineCount = 0;
@@ -2663,6 +2975,11 @@ bool Epub::loadXLocations() {
     return false;
   }
 
+  return parseLocations(manifestData, bytesRead);
+}
+
+bool Epub::parseLocations(uint8_t* manifestData, const size_t bytesRead) {
+  const int spineCount = getSpineItemsCount();
   JsonDocument filter;
   buildXLocationsJsonFilter(filter);
   JsonDocument doc;
@@ -3194,16 +3511,27 @@ bool Epub::resolveReferencePageTarget(const uint32_t page, int& spineIndex, floa
   return resolved;
 }
 
-int Epub::resolveHrefToSpineIndex(const std::string& href) const {
+int Epub::resolveHrefToSpineIndex(const std::string& href, const int sourceSpineIndex) const {
   if (!bookMetadataCache || !bookMetadataCache->isLoaded()) return -1;
 
   // Split before decoding so escaped '#' characters in filenames stay part of the path.
   const size_t hashPos = href.find('#');
   const std::string rawTarget = hashPos != std::string::npos ? href.substr(0, hashPos) : href;
-  const std::string target = FsHelpers::normalisePath(FsHelpers::decodeUriEscapes(rawTarget));
+  const std::string decodedPath = FsHelpers::decodeUriEscapes(rawTarget);
+  const std::string target = FsHelpers::normalisePath(decodedPath);
 
   // Same-file reference (anchor-only)
   if (target.empty()) return -1;
+
+  // EPUB links are relative to the source document. Keep the legacy exact
+  // and basename fallbacks for books containing package-relative links.
+  std::string relativeTarget;
+  if (sourceSpineIndex >= 0 && sourceSpineIndex < getSpineItemsCount() && decodedPath.front() != '/') {
+    const auto sourceHref = getSpineItem(sourceSpineIndex).href;
+    const auto slash = sourceHref.rfind('/');
+    if (slash != std::string::npos)
+      relativeTarget = FsHelpers::normalisePath(sourceHref.substr(0, slash + 1) + decodedPath);
+  }
 
   // Extract just the filename for comparison
   size_t targetSlash = target.find_last_of('/');
@@ -3211,9 +3539,14 @@ int Epub::resolveHrefToSpineIndex(const std::string& href) const {
 
   // An exact path anywhere wins over an earlier filename-only fallback.
   int filenameMatch = -1;
+  int packageMatch = -1;
   for (int i = 0; i < getSpineItemsCount(); i++) {
     const auto& spineHref = getSpineItem(i).href;
-    if (spineHref == target) return i;
+    if (!relativeTarget.empty() && spineHref == relativeTarget) return i;
+    if (spineHref == target) {
+      if (relativeTarget.empty() || relativeTarget == target) return i;
+      if (packageMatch < 0) packageMatch = i;
+    }
     if (filenameMatch != -1) continue;
     const size_t spineSlash = spineHref.find_last_of('/');
     if (spineHref.compare(spineSlash == std::string::npos ? 0 : spineSlash + 1, std::string::npos, targetFilename) ==
@@ -3221,7 +3554,7 @@ int Epub::resolveHrefToSpineIndex(const std::string& href) const {
       filenameMatch = i;
     }
   }
-  return filenameMatch;
+  return packageMatch >= 0 ? packageMatch : filenameMatch;
 }
 
 bool Epub::hasAo3Info() const { return Storage.exists((cachePath + "/ao3-info.bin").c_str()); }

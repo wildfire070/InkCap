@@ -23,6 +23,21 @@ that have the matching hardware:
 | **Tilt Page Turn**, **Tilt Direction** | Devices with a tilt sensor (X3 and Sticky) |
 | **Menu navigation** | Button devices |
 
+## Button timing
+
+In **Settings > System > Advanced**, **Long-Press Duration** lets you customize
+awake button shortcuts from 250 to 1,200 ms (50 ms increments), including
+power, reader side/front, Back and Menu buttons. **Default (600 ms)** keeps
+existing per-button durations: 600 ms for reader navigation/Menu, 400 ms for
+Power and 1,000 ms for reader Back. The capacitive Home-key hold and screen
+holds for selection/gestures, as well as power-on wake, remain independent.
+
+**Double-Press Threshold** lets you choose 150–500 ms (10 ms increments) for
+Power and side-button double presses and the Home double tap. **Default
+(220 ms)** keeps the current 220 ms physical-button window and the 300 ms
+Home double-tap window. No new delay is added if a double-press shortcut is
+not assigned. Choose the marked Default notch to return to the original behavior.
+
 ## Settings Menu Layout
 
 ### Home Button
@@ -54,8 +69,8 @@ X4 Pro only. See [Home Button (X4 Pro)](#home-button-x4-pro) below.
 
 - **Orientation Aware**
 - **Up + Down Combo** (X4 and touchscreen devices except EEGO)
-- **Left/Up** short-press and long-press actions
-- **Right/Down** short-press and long-press actions
+- **Left/Up** short-press, double-press, and long-press actions
+- **Right/Down** short-press, double-press, and long-press actions
 
 ### Taps & Gestures
 
@@ -125,6 +140,14 @@ Orientation** by hand. The new orientation is saved, so it survives sleep and
 restart. Turn the toggle off if accidental twists rotate the page while you
 read; the four-way **Reading Orientation** setting still works.
 
+### Rotation shortcuts
+
+Assign **Rotate Page CCW** or **Rotate Page CW** in **Quick Actions** or any
+reader shortcut picker. On touch devices, you can also assign either action to
+a two-finger swipe or an edge gesture without enabling the two-finger twist.
+The shortcuts turn EPUB and TXT pages by 90°; they don’t rotate fixed-layout
+XTC pages. Existing assignments stay as they are.
+
 ## Tap to Hide Status Bar
 
 **Tap to Hide Status Bar** is on by default. While reading, tap the status bar
@@ -156,6 +179,7 @@ Available actions depend on the device and the book:
 | **Select Chapter** | EPUB and XTC books with a chapter list |
 | **Next Chapter** / **Previous Chapter** | EPUB books |
 | **Increase Font Size** / **Decrease Font Size** | EPUB and TXT books |
+| **Rotate Page CCW** / **Rotate Page CW** | EPUB and TXT books |
 | **Back/Home** | Goes back one screen, or to the Home screen if there is nowhere to go back to |
 | **Home/Reader** | From a book, goes to the Home screen. From a screen opened on top of a book (such as the Reader Menu), returns to the book |
 
@@ -175,8 +199,8 @@ four start as **Not Set**.
 
 The available actions are the same as in
 [Two-finger Swipe Actions](#two-finger-swipe-actions): brightness and warmth on
-supported hardware, **Select Chapter**, chapter changes, font-size changes, and
-**Back/Home** and **Home/Reader**. Unlike two-finger swipes, edge slides need
+supported hardware, **Select Chapter**, chapter changes, font-size changes,
+rotation, **Back/Home**, and **Home/Reader**. Unlike two-finger swipes, edge slides need
 only one finger, and the same action can be used on more than one edge.
 Brightness and warmth change while you drag. Other actions run when you lift
 your finger. XTC books cannot be resized or use the EPUB chapter actions.
@@ -184,10 +208,11 @@ your finger. XTC books cannot be resized or use the EPUB chapter actions.
 ## Side Button Actions
 
 Open **Settings > Controls > Side Buttons** to give each side button a
-**Short-press** action (a quick press) and a **Long-press** action (hold for
+**Short-press** action (a quick press), an optional **Double-Press** action (two quick presses), and a **Long-press** action (hold for
 about 0.7 seconds). You can set **Left/Up** and **Right/Down** separately.
 These actions apply while reading. A long press does not also run the short
-action.
+action. A double press runs only its own shortcut. Assigning one makes a
+single press wait briefly to see whether you press again.
 
 By default, **Left/Up** goes to the previous page (long press: previous
 chapter) and **Right/Down** goes to the next page (long press: next chapter).
@@ -207,6 +232,21 @@ XTC books have pages saved as images, so font-size and page-rotation actions do 
 apply. **Orientation Aware** is a separate switch that makes the buttons follow
 the way you hold the device.
 
+On the Xteink X3 and X4 family, enable **Orientation Aware**
+under **Controls > Front Buttons** or **Side Buttons** to show **Page Turn Directions**.
+Both menus share the same preferences. Choose what Left, Right, Up and Down mean
+to you. By default, Left and Up mean **Previous Page**, and Right and Down
+mean **Next Page**. CrossInk uses those preferences to order your existing
+short-press Previous/Next pair when the display rotates and **Orientation Aware**
+is enabled for that pair. It doesn't remap buttons or replace actions. A
+Next/Next pair, custom shortcuts, and your portrait assignments are unchanged.
+In either landscape orientation, a front or side navigation button keeps the
+long-press shortcut assigned to that physical key in portrait. Dictionary and
+clipping selection both use the front navigation buttons to move between words
+and the side buttons to move between lines.
+The front **All Buttons** mode continues to move Back and Confirm in inverted
+portrait.
+
 ## Power, Back, and Menu Button Actions
 
 These settings let you put a shortcut on a button press you would not
@@ -215,6 +255,7 @@ otherwise use.
 Defaults:
 
 - Power **Short-press**: **Ignore**
+- Power **Double-Press**: **Ignore** (while awake only; never changes how Power wakes the reader)
 - Power **Long-press**: **Sleep/Wake**
 - **Long-press Back** (button devices, in the reader): **Browse Files**
 - **Long-press Menu** (button devices, in the reader): **Ignore**
@@ -225,7 +266,7 @@ Available actions include:
 - **Ignore**
 - **Sleep** (also available to the combo shortcuts and the Home button). On the
   Power button this appears as **Sleep/Wake**, together with **Sleep** and
-  **Wake**, which do only one of the two.
+  **Wake**, which do only one of the two. **Double-Press** offers **Sleep** only.
 - **Next Page**, **Previous Page**
 - **Select Chapter**
 - **Toggle Bookmark**

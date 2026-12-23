@@ -80,6 +80,37 @@ def prepare_fs(temp_root: Path, book: Path) -> str:
     return f"/books/{book.name}"
 
 
+def prepare_css_scope_fixture(temp_root: Path) -> Path:
+    """Chapters use the same paragraph class, with conflicting and unlinked CSS."""
+    target = temp_root / "stylesheet-scope.epub"
+    files = ("base.css", "late sheet.css")
+    orders = (("base.css",), ("base.css", "late%20sheet.css"), ("late%20sheet.css", "base.css"), ())
+    manifest = "".join(f'<item id="c{i}" href="Text/c{i}.xhtml" media-type="application/xhtml+xml"/>' for i in range(4))
+    spine = "".join(f'<itemref idref="c{i}"/>' for i in range(4))
+    with zipfile.ZipFile(target, "w", compression=zipfile.ZIP_DEFLATED) as out:
+        out.writestr("mimetype", "application/epub+zip", compress_type=zipfile.ZIP_STORED)
+        out.writestr("META-INF/container.xml", '<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container">'
+                    '<rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>'
+                    '</rootfiles></container>')
+        out.writestr("OEBPS/content.opf", '<package xmlns="http://www.idpf.org/2007/opf" version="3.0">'
+                    '<metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Stylesheet Scope</dc:title>'
+                    '<dc:language>en</dc:language></metadata><manifest>' + manifest +
+                    '<item id="a" href="Styles/base.css" media-type="text/css"/>'
+                    '<item id="b" href="Styles/late%20sheet.css" media-type="text/css"/>'
+                    '</manifest><spine>' + spine + '</spine></package>')
+        out.writestr("OEBPS/Styles/" + files[0], "p.same { font-style: italic; font-weight: normal }")
+        out.writestr("OEBPS/Styles/" + files[1], "p.same { font-style: normal; font-weight: bold }")
+        for i, order in enumerate(orders):
+            links = "".join(f'<link rel="stylesheet" href="../Styles/./{name}"/>' for name in order)
+            inline = ' style="font-style: italic"' if not order else ""
+            # Place one chapter's link list beyond the 16 KiB staged input prefix.
+            head_padding = "<!--" + " " * 20000 + "-->" if i == 2 else ""
+            filler = "<p>Ordinary text for staged reading.</p>" * 2700 if i == 2 else ""
+            out.writestr(f"OEBPS/Text/c{i}.xhtml", '<html xmlns="http://www.w3.org/1999/xhtml"><head>'
+                        f'{head_padding}{links}</head><body><p class="same"{inline}>Scopecheck</p>{filler}</body></html>')
+    return target
+
+
 def prepare_css_retry_fixtures(temp_root: Path, book: Path) -> tuple[Path, Path, str]:
     """Make a source-read failure fixture and its repaired version for partial CSS retries."""
     with zipfile.ZipFile(book) as source:
@@ -333,8 +364,65 @@ def run_smoke(args: argparse.Namespace) -> int:
     with tempfile.TemporaryDirectory(prefix="crossink-sim-smoke-") as temp_dir_name:
         temp_root = Path(temp_dir_name)
         repaired_css_retry_book = None
-        if args.css_toggle:
+        if args.css_scope:
+            simulator_book = prepare_css_scope_fixture(temp_root)
+        elif args.css_toggle:
             simulator_book, repaired_css_retry_book, css_retry_member = prepare_css_retry_fixtures(temp_root, book)
+        elif args.relayout_window and book == DEFAULT_BOOK:
+            simulator_book = temp_root / "relayout-window.epub"
+            prose = ("It was a clear morning when the first train pulled out of the station. "
+                     "We watched the quiet mountains rise behind the hills on our journey. "
+                     "The sun moved slowly across the water and the boats left for home. ")
+            with zipfile.ZipFile(book) as source, zipfile.ZipFile(simulator_book, "w") as destination:
+                for entry in source.infolist():
+                    data = source.read(entry)
+                    if args.relayout_publisher and entry.filename == "OEBPS/content.opf":
+                        data = data.replace(b"</manifest>", b'<item id="test-relayout-css" href="relayout.css" media-type="text/css"/>'
+                                            b'<item id="test-relayout-font" href="relayout.ttf" media-type="font/ttf"/></manifest>')
+                    if entry.filename == "OEBPS/chapter1.xhtml":
+                        body = "".join(f"<p>Passage {n}. {prose}</p>" for n in range(1600))
+                        if args.relayout_styled:
+                            css = ("body.test .content p.prose { margin: 0 0 .2em; text-indent: 1em; }"
+                                   "body.test .content p.prose .accent { font-weight: bold; }")
+                            if args.relayout_publisher:
+                                css += ('@font-face { font-family: PreviewFixture; src: url(relayout.ttf); }'
+                                        'body.test .content p.prose .accent { font-family: PreviewFixture; }')
+                            body = "".join(f'<p class="prose"><span class="accent">Passage</span> {n}. '
+                                           f'<em>{prose}</em></p>' for n in range(1600))
+                            intro = ('<table><tr><td>Intro</td></tr></table>' if args.relayout_styled == "fallback"
+                                     else ('<h1 class="title"><span role="doc-pagebreak" title="1" />A chapter</h1>'
+                                           '<hr class="scene" />'))
+                            body = body.replace('</p>', '<span role="doc-pagebreak" title="2" /></p>', 1)
+                            parts = body.split('</p>')
+                            body = ''.join(part + '</p>' + ('<hr class="scene" /><div class="ornament">—</div>' if n % 20 == 19 else '')
+                                           for n, part in enumerate(parts[:-1]))
+                            data = ('<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Relayout</title>'
+                                    '<link rel="stylesheet" href="relayout.css" /></head>'
+                                    '<body class="test"><div class="content">' + intro + body
+                                    + '</div></body></html>').encode()
+                        else:
+                            data = ('<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Relayout</title></head>'
+                                    + '<body>' + body + '</body></html>').encode()
+                    destination.writestr(entry, data)
+                if args.relayout_styled:
+                    destination.writestr("OEBPS/relayout.css", css)
+                    if args.relayout_publisher:
+                        destination.write(ROOT / "lib/EpdFont/builtinFonts/source/Bitter/Bitter-Regular.ttf",
+                                          "OEBPS/relayout.ttf")
+        elif args.clipping_selection and book == DEFAULT_BOOK:
+            # Keep the original lookup words and add enough same-spine text
+            # to exercise extension beyond two screens.
+            simulator_book = temp_root / book.name
+            paragraph = (
+                b"<p>We followed the path down the hill and read a few lines from the "
+                b"note before the last light faded over the water.</p>"
+            )
+            with zipfile.ZipFile(book) as source, zipfile.ZipFile(simulator_book, "w") as destination:
+                for entry in source.infolist():
+                    data = source.read(entry)
+                    if entry.filename == "OEBPS/chapter1.xhtml":
+                        data = data.replace(b"</body>", paragraph * 26 + b"</body>")
+                    destination.writestr(entry, data)
         elif args.reading_speed and book == DEFAULT_BOOK:
             # The rendering matrix starts with short pages. Give the timer a
             # continuous run of prose for warm-up, interruption and reopen.
@@ -363,11 +451,14 @@ def run_smoke(args: argparse.Namespace) -> int:
             pixels = b"".join(bytes([0 if x < size // 2 else 255]) * 3 for x in range(size)) * size
             header = struct.pack("<2sIHHIIIIHHIIIIII", b"BM", 54 + len(pixels), 0, 0, 54, 40,
                                  size, size, 1, 24, 0, len(pixels), 0, 0, 0, 0)
+            (temp_root / "fs_" / "sleep-gray.bmp").write_bytes(header + bytes([128]) * len(pixels))
             (temp_root / "fs_" / "sleep-test.bmp").write_bytes(header + pixels)
             (temp_root / "fs_" / "sleep-replacement.bmp").write_bytes(header + bytes(255 - b for b in pixels))
         if args.font_dir:
             shutil.copytree(Path(args.font_dir), temp_root / "fs_" / "fonts", dirs_exist_ok=True)
         env = os.environ.copy()
+        if args.css_scope:
+            env["CROSSINK_SIMULATOR_SMOKE_CSS_SCOPE"] = "1"
         if args.publisher_fonts:
             env["CROSSINK_SIMULATOR_SMOKE_PUBLISHER_FONTS"] = "1"
         if args.css_toggle:
@@ -519,6 +610,9 @@ def run_smoke(args: argparse.Namespace) -> int:
             env["CROSSINK_SIMULATOR_SMOKE_STATUS_BAR_LIFECYCLE"] = "1"
         if args.chapter_percentage:
             env["CROSSINK_SIMULATOR_SMOKE_CHAPTER_PERCENTAGE"] = "1"
+        if args.double_press_shortcuts:
+            env["CROSSINK_SIMULATOR_SMOKE_DOUBLE_PRESS"] = "1"
+            env["CROSSPOINT_SIM_INPUT_SCRIPT"] = "5000:POWER:80;6000:POWER:80;8000:POWER:80;8420:POWER:80"
         if args.centered_status_bar:
             env["CROSSINK_SIMULATOR_SMOKE_CENTERED_STATUS_BAR"] = "1"
         if args.status_bar_feature:
@@ -527,6 +621,13 @@ def run_smoke(args: argparse.Namespace) -> int:
             env["CROSSINK_SIMULATOR_SMOKE_STATUS_BAR_CAPTURES"] = str(Path(args.status_bar_captures).resolve())
         if args.clipping_selection:
             env["CROSSINK_SIMULATOR_SMOKE_CLIPPING_SELECTION"] = "1"
+            # Freeze page coverage so marker-geometry tests do not race an
+            # incremental section updating the saved range's layout metadata.
+            settings = temp_root / "fs_" / ".crosspoint" / "crossink-settings.json"
+            settings.parent.mkdir(parents=True, exist_ok=True)
+            values = json.loads(settings.read_text()) if settings.exists() else {}
+            values["indexingMethod"] = 1
+            settings.write_text(json.dumps(values))
         if args.dictionary or args.clipping_selection:
             dictionary = temp_root / "fs_" / "dictionary-smoke"
             dictionary.mkdir()
@@ -547,6 +648,9 @@ def run_smoke(args: argparse.Namespace) -> int:
                 f"wordcount={len(words)}\nidxfilesize={len(index)}\nsametypesequence=m\n"
             )
             if args.clipping_selection:
+                # The selected dictionary has an alias for the same word that
+                # the secondary dictionary defines directly. The direct match must win.
+                (dictionary / "dict.syn").write_bytes(b"the\0" + struct.pack(">I", words.index("accord")))
                 fallback = temp_root / "fs_" / "Fallback"
                 fallback.mkdir()
                 definition = b"Definition from the fallback dictionary."
@@ -586,6 +690,26 @@ def run_smoke(args: argparse.Namespace) -> int:
         if args.font_recovery:
             env["CROSSINK_SIMULATOR_SMOKE_FONT_RECOVERY"] = "1"
         env["CROSSINK_SIMULATOR_SMOKE_TEST"] = "1"
+        if args.recent_books:
+            env["CROSSINK_SIMULATOR_SMOKE_RECENTS"] = "truncated" if args.truncate_recents else "full"
+            root = temp_root / "fs_"
+            (root / ".crosspoint").mkdir(exist_ok=True)
+            with (root / ".crosspoint" / "recent.bin").open("wb") as recent:
+                recent.write(bytes((args.recent_books, 24)))
+                for index in range(24):
+                    # Exercise both discovered and stored metadata in v2.
+                    name = f"legacy-{index}." + ("dat" if args.recent_books == 2 and index % 2 else "txt")
+                    (root / name).touch()
+                    fields = ["/" + name]
+                    if args.recent_books >= 2:
+                        fields.extend([name, "Author"])
+                    if args.recent_books == 3:
+                        fields.append("")
+                    for field in fields:
+                        recent.write(struct.pack("<I", len(field)) + field.encode())
+                    if args.truncate_recents and index == 2:
+                        recent.truncate(recent.tell() - 1)
+                        break
         if args.charge_preparation or args.charge_preparation_small_stack:
             env["CROSSINK_SIMULATOR_SMOKE_CHARGE_PREPARATION"] = "1"
         if args.charge_preparation_small_stack:
@@ -620,6 +744,8 @@ def run_smoke(args: argparse.Namespace) -> int:
                     if member.filename == "chapter.xhtml":
                         data = data.replace(b"Before", b"Second")
                     dst.writestr(member, data)
+        if args.sd_debug_log:
+            env["CROSSINK_SIMULATOR_SMOKE_SD_DEBUG_LOG"] = "1"
         if args.wifi_transmit_power:
             env["CROSSINK_SIMULATOR_SMOKE_WIFI_POWER"] = "1"
         if args.image_display:
@@ -633,6 +759,14 @@ def run_smoke(args: argparse.Namespace) -> int:
         env["CROSSINK_SIMULATOR_SMOKE_BOOK"] = simulator_book_path
         if args.reading_speed:
             env["CROSSINK_SIMULATOR_SMOKE_READING_SPEED"] = "1"
+        if args.relayout_window:
+            env["CROSSINK_SIMULATOR_SMOKE_RELAYOUT_WINDOW"] = "1"
+            if args.relayout_styled:
+                env["CROSSINK_SIMULATOR_RELAYOUT_STYLED"] = args.relayout_styled
+            if args.relayout_spine is not None:
+                env["CROSSINK_SIMULATOR_RELAYOUT_SPINE"] = str(args.relayout_spine)
+            if args.relayout_publisher:
+                env["CROSSINK_SIMULATOR_RELAYOUT_PUBLISHER"] = args.relayout_publisher
         if args.next_chapter_prefetch:
             env["CROSSINK_SIMULATOR_SMOKE_NEXT_CHAPTER_PREFETCH"] = "1"
         env["CROSSINK_SIMULATOR_SMOKE_PAGE_TURNS"] = str(args.page_turns)
@@ -672,6 +806,8 @@ def run_smoke(args: argparse.Namespace) -> int:
             env["CROSSINK_SIMULATOR_SMOKE_SETTINGS_BACK"] = "1"
         if args.interval_layout:
             env["CROSSINK_SIMULATOR_SMOKE_INTERVAL_LAYOUT"] = "1"
+        if args.page_turn_directions:
+            env["CROSSINK_SIMULATOR_SMOKE_PAGE_TURN_DIRECTIONS"] = "1"
         if args.menu_orientation:
             env["CROSSINK_SIMULATOR_SMOKE_MENU_ORIENTATION"] = "1"
         if args.home_swipe:
@@ -730,6 +866,9 @@ def run_smoke(args: argparse.Namespace) -> int:
         print("Simulator did not complete publisher-font checks", file=sys.stderr)
         return 2
 
+    if args.css_scope and "Simulator smoke test passed: stylesheet scope" not in proc.stdout:
+        print("Simulator did not complete stylesheet scope checks", file=sys.stderr)
+        return 2
     if args.css_toggle and "Simulator smoke test passed: CSS toggle" not in proc.stdout:
         print("Simulator did not complete CSS-toggle checks", file=sys.stderr)
         return 2
@@ -756,10 +895,16 @@ def run_smoke(args: argparse.Namespace) -> int:
         print("Simulator smoke test did not print its success marker", file=sys.stderr)
         return 2
 
+    if args.recent_books and "Simulator smoke test passed: recent books" not in proc.stdout:
+        print("Simulator did not complete Recents checks", file=sys.stderr)
+        return 2
+
     if args.reading_speed and "Simulator smoke test passed: cumulative EPUB reading speed after sleep" not in proc.stdout:
         print("Simulator did not complete reading speed checks", file=sys.stderr)
         return 2
 
+    if args.relayout_window and "Simulator smoke test passed: EPUB relayout window" not in proc.stdout:
+        return 1
     if args.next_chapter_prefetch and "Simulator smoke test passed: next chapter prefetch" not in proc.stdout:
         print("Simulator did not complete next chapter prefetch checks", file=sys.stderr)
         return 2
@@ -770,6 +915,10 @@ def run_smoke(args: argparse.Namespace) -> int:
 
     if args.bookmarks and "Simulator smoke test passed: bookmarks" not in proc.stdout:
         print("Simulator did not complete bookmark checks", file=sys.stderr)
+        return 2
+
+    if args.sd_debug_log and "Simulator smoke test passed: SD debug log" not in proc.stdout:
+        print("Simulator did not complete SD debug log checks", file=sys.stderr)
         return 2
 
     if args.wifi_transmit_power and "Simulator smoke test passed: Wi-Fi transmit power" not in proc.stdout:
@@ -857,10 +1006,22 @@ def parse_args() -> argparse.Namespace:
                         help="Use the reported 80 KiB factory partition; verify it remains unchanged (S3 profiles)")
     parser.add_argument("--book", default=str(DEFAULT_BOOK), help="EPUB fixture to copy into the isolated simulator fs_")
     parser.add_argument("--reading-speed", action="store_true", help="Check EPUB session and book WPM across menu pauses, reopening and sleep")
+    parser.add_argument("--relayout-window", action="store_true", help="Check provisional EPUB page turns and exact-layout handoff")
+    parser.add_argument("--relayout-styled", choices=("preview", "baseline", "fallback"),
+                        help="Use a linked stylesheet with the relayout window smoke test")
+    parser.add_argument("--relayout-spine", type=int,
+                        help="Use a zero-based spine in the supplied EPUB for a styled landscape relayout")
+    parser.add_argument("--relayout-publisher", choices=("warm", "cold"),
+                        help="Embed a real font in the styled relayout fixture and test font admission")
+    parser.add_argument("--truncate-recents", action="store_true",
+                        help="Interrupt the third --recent-books record to check partial reads")
+    parser.add_argument("--recent-books", type=int, choices=(1, 2, 3),
+                        help="Check oversized recent.bin migration and deferred finished-book removal")
     parser.add_argument("--next-chapter-prefetch", action="store_true",
                         help="Verify PSRAM chapter prefetch yields to input and reuses its saved pages on a turn")
     parser.add_argument("--publisher-fonts", action="store_true",
                         help="Run publisher-font cache, registration and extraction checks")
+    parser.add_argument("--css-scope", action="store_true", help="Check EPUB stylesheet scoping and cascade order")
     parser.add_argument("--css-toggle", action="store_true",
                         help="Build CSS and full/incremental sections, then verify partial-cache retry preservation")
     parser.add_argument("--publisher-font-key-change-book",
@@ -877,10 +1038,12 @@ def parse_args() -> argparse.Namespace:
                           help="Check the System picker and charging sleep EPUB caches")
     charging.add_argument("--charge-preparation-small-stack", action="store_true",
                           help="Check charging sleep with the C3 network render stack budget")
+    parser.add_argument("--sd-debug-log", action="store_true", help="Check bounded SD-only debug log recording")
     parser.add_argument("--wifi-transmit-power", action="store_true", help="Check Wi-Fi power defaults, device picker and persistence")
     parser.add_argument("--image-display", action="store_true", help="Check combined image choices and saved preference compatibility")
     parser.add_argument("--tilt-settings", action="store_true", help="Check tilt preference visibility, device editing and persistence")
     parser.add_argument("--chapter-percentage", action="store_true", help="Check chapter percentage slot selection, removal, reload and rendered formats")
+    parser.add_argument("--double-press-shortcuts", action="store_true", help="Check Power and Side double-press shortcut handling")
     parser.add_argument("--centered-status-bar", action="store_true", help="Check Center Status Bar and Separator rows, popups and persistence")
     parser.add_argument("--status-bar-feature", action="store_true", help="Check status bar visibility, independent sizes, disk reload and rendered theme/orientation matrix")
     parser.add_argument("--theme-calibration", action="store_true", help="Check Minimal/Dashboard home and sleep artwork against calibrated bounds")
@@ -926,7 +1089,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--calibre-batch", action="store_true",
                         help="Run the Calibre batch summary screenshot test instead of the normal smoke sequence")
     parser.add_argument("--screenshot-out", help="Copy any screenshots taken during the run into this directory before cleanup")
-    parser.add_argument("--context-menu-sync-return", choices=["file-browser", "library", "home"], help="Check context-menu sync return across network reboots")
+    parser.add_argument("--context-menu-sync-return", choices=["file-browser", "library", "home", "home-drawer", "reader-drawer"], help="Check book sync return across network reboots")
     parser.add_argument("--file-browser-sync-return", action="store_true", help="Check browser sync return across network reboots")
     parser.add_argument("--reader-top-drawer", action="store_true", help="Check capability-based reader top drawer, details/light controls, dismissal, bottom menu and Home action")
     parser.add_argument("--frontlight-sync", action="store_true", help="Check frontlight sync outside the reader with stats enabled and disabled (X4 Pro)")
@@ -942,6 +1105,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--sync-server-captures", help="Directory for Sync Server settings captures (PGM)")
     parser.add_argument("--settings-back", action="store_true", help="Check consistent back headers, tap targets and navigation across screens, themes, orientations and sizes (touch profiles)")
     parser.add_argument("--interval-layout", action="store_true", help="Check interval picker spacing and touch targets in all rotations and UI scales; captures via --about-captures")
+    parser.add_argument("--page-turn-directions", action="store_true", help="Check physical page-turn directions in all rotations and settings persistence")
     parser.add_argument("--menu-orientation", action="store_true", help="Check physical menu labels/actions in all rotations independently of reader preferences; captures via --about-captures")
     parser.add_argument("--home-swipe", action="store_true", help="Check bottom-edge Home swipes, ordinary list swipes, and reader menu gestures on touch devices")
     parser.add_argument("--home-cover-menus", action="store_true", help="Check long-pressing Home covers in all themes (X4 Pro)")
@@ -950,6 +1114,11 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--window", dest="headless", action="store_false", help="Show the SDL window instead of using dummy video")
     parser.set_defaults(build=True, headless=True)
     args = parser.parse_args()
+    if args.relayout_publisher and (not args.relayout_window or args.relayout_styled != "preview" or
+                                    args.env != "x4-pro-simulator" or Path(args.book) != DEFAULT_BOOK):
+        parser.error("--relayout-publisher requires the X4 Pro simulator's generated styled preview fixture")
+    if args.truncate_recents and not args.recent_books:
+        parser.error("--truncate-recents requires --recent-books")
     if args.next_chapter_prefetch and args.book == str(DEFAULT_BOOK):
         args.book = str(ROOT / "test" / "epubs" / "font-prewarm-benchmark.epub")
     if args.touch_availability and args.env not in ("sticky-simulator", "x4-pro-simulator"):

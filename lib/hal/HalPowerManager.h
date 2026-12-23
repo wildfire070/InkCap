@@ -49,6 +49,8 @@ class HalPowerManager {
   uint16_t getPiccoBatteryPercentage() const;
 #endif
 
+  uint32_t graceStartedMs = 0;
+  uint32_t graceDurationMs = 0;
   uint32_t lockCount = 0;                 // Overlapping jobs keep full speed until the last lock ends.
   SemaphoreHandle_t modeMutex = nullptr;  // Protect access to lockCount and CPU mode
 
@@ -69,6 +71,7 @@ class HalPowerManager {
 
   // Control CPU frequency for power saving
   void setPowerSaving(bool enabled);
+  void deferPowerSaving(uint32_t durationMs);
 
   // Setup wake up GPIO and enter deep sleep
   // Should be called inside main loop() to handle the lockCount

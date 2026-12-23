@@ -6,6 +6,7 @@
 #include <set>
 #include <string>
 #include <vector>
+#include "util/EpubDisplayProgress.h"
 #define LOG_ERR(...) ((void)0)
 #define LOG_DBG(...) ((void)0)
 using String = std::string;
@@ -77,6 +78,9 @@ struct LibraryActivity {
 // Percentage reads must not create an SD cache as a side effect.
 int percentWrites = 0;
 void saveCachedEpubPercentToCachePath(const std::string&, float) { ++percentWrites; }
+// Only reached when confirmedFinal's progressPercent>=99.5f branch is live, which this
+// test's fixed spine/page values never satisfy -- a real load is unexercised here.
+float loadCachedEpubPercentFromCachePath(const std::string&) { return -1.0f; }
 float clampProgressPercent(float p) { return std::clamp(p, 0.0f, 100.0f); }
 struct RecentBook {
   std::string path = "/book.epub";

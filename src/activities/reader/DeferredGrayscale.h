@@ -46,8 +46,8 @@ inline bool allocateDeferredGrayscalePlanes(const GfxRenderer& renderer, Deferre
 template <typename PlaneFn>
 bool displayDeferredGrayscale(GfxRenderer& renderer, int& pagesUntilFullRefresh, DeferredGrayscalePlanes& planes,
                               PlaneFn&& renderPlane, [[maybe_unused]] const bool pairTextPlanes = false,
-                              void (*idleWork)(void* ctx) = nullptr, void* idleWorkCtx = nullptr,
-                              const bool skipCompose = false) {
+                              const bool textPlanesPrepared = false, void (*present)(void*) = nullptr,
+                              void* presentContext = nullptr) {
   if (pagesUntilFullRefresh <= 1) return false;
   const bool combined = renderer.combinesGrayscaleBase();
   if (!combined && !renderer.supportsDeferredGrayscaleBase()) return false;
@@ -63,40 +63,34 @@ bool displayDeferredGrayscale(GfxRenderer& renderer, int& pagesUntilFullRefresh,
   }
   pagesUntilFullRefresh--;
   bool ok = true;
-  // skipCompose: the planes already hold this exact page's content, rendered
-  // ahead of time (see EpubReaderActivity::prerenderAdjacentPage). Reuse them
-  // as-is instead of redoing the text traversal.
-  if (!skipCompose) {
 #if defined(BOARD_HAS_PSRAM) || (defined(FREEINK_FB_PSRAM) && FREEINK_FB_PSRAM) || defined(CROSSINK_MEMORY_TEST)
-    if (pairTextPlanes && !renderer.grayPlanesAreAbsolute()) {
-      renderer.setRenderMode(GfxRenderer::GRAYSCALE_LSB);
-      renderer.beginGrayPairTarget(lsb.get(), msb.get());
-      renderer.clearScreen(0x00);
+  if (pairTextPlanes && !renderer.grayPlanesAreAbsolute()) {
+    renderer.setRenderMode(GfxRenderer::GRAYSCALE_LSB);
+    renderer.beginGrayPairTarget(lsb.get(), msb.get());
+    if (!textPlanesPrepared) renderer.clearScreen(0x00);
+    ok = renderPlane();
+    renderer.endStripTarget();
+  } else
+#endif
+  {
+    for (const auto mode : {GfxRenderer::GRAYSCALE_LSB, GfxRenderer::GRAYSCALE_MSB}) {
+      if (!ok) break;
+      renderer.setRenderMode(mode);
+      renderer.beginStripTarget(mode == GfxRenderer::GRAYSCALE_LSB ? lsb.get() : msb.get(), 0,
+                                renderer.getDisplayHeight());
+      if (!textPlanesPrepared) renderer.clearScreen(0x00);
       ok = renderPlane();
       renderer.endStripTarget();
-    } else
-#endif
-    {
-      for (const auto mode : {GfxRenderer::GRAYSCALE_LSB, GfxRenderer::GRAYSCALE_MSB}) {
-        if (!ok) break;
-        renderer.setRenderMode(mode);
-        renderer.beginStripTarget(mode == GfxRenderer::GRAYSCALE_LSB ? lsb.get() : msb.get(), 0,
-                                  renderer.getDisplayHeight());
-        renderer.clearScreen(0x00);
-        ok = renderPlane();
-        renderer.endStripTarget();
-      }
     }
   }
   renderer.setRenderMode(GfxRenderer::BW);
   if (!combined) renderer.waitRefreshComplete();
   if (ok) {
     renderer.copyGrayscalePlanes(lsb.get(), msb.get());
-    if (idleWork) {
-      renderer.displayGrayBuffer(idleWork, idleWorkCtx);
-    } else {
+    if (present)
+      present(presentContext);
+    else
       renderer.displayGrayBuffer();
-    }
   }
   renderer.cleanupGrayscaleWithFrameBuffer();
   return true;

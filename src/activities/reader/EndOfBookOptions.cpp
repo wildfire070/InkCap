@@ -78,7 +78,8 @@ void EndOfBookOptions::onRowEvent(const fui::ActionEvent& event, void* user) {
   self->app.clearTapFlash();
 }
 
-EndOfBookOptions::Action EndOfBookOptions::handleMenuInput(const MappedInputManager& input, std::string* openPath) {
+EndOfBookOptions::Action EndOfBookOptions::handleMenuInput(const MappedInputManager& input, const bool confirmReleased,
+                                                           std::string* openPath) {
   // Touch goes through the FreeInkApp: render() registered the row hit rects;
   // route the snapshot and consume the dispatched row from the returned event.
   if (uiReady.load(std::memory_order_acquire)) {
@@ -102,7 +103,7 @@ EndOfBookOptions::Action EndOfBookOptions::handleMenuInput(const MappedInputMana
   }
 
   const int selectedIndex = selector.load(std::memory_order_relaxed);
-  if (input.wasReleased(MappedInputManager::Button::Confirm)) {
+  if (confirmReleased) {
     if (selectedIndex < static_cast<int>(names.size())) {
       if (openPath) {
         *openPath = fullPath(selectedIndex);
@@ -114,7 +115,8 @@ EndOfBookOptions::Action EndOfBookOptions::handleMenuInput(const MappedInputMana
 
   // Short-press Back returns to the last page; a long press falls through to the
   // reader's own handler (file browser). Home is reached through the list's Home entry.
-  if (input.wasReleased(MappedInputManager::Button::Back) && input.getHeldTime() < ReaderUtils::GO_HOME_MS) {
+  if (input.wasReleased(MappedInputManager::Button::Back) &&
+      input.getHeldTime() < SETTINGS.getReaderBackLongPressDuration()) {
     return Action::LastPage;
   }
 
@@ -152,7 +154,7 @@ void EndOfBookOptions::buildListScreen(UiApp::ScreenType& screen) {
                   static_cast<int16_t>(renderer.getScreenHeight() - (safe.y + safe.height) + metrics.verticalSpacing),
                   static_cast<int16_t>(safe.x)});
 
-  fui::ListProps props;
+  auto props = makeUiListProps();
   props.items = rowItems.data();
   props.count = rowCount;
   props.selectedIndex = static_cast<int16_t>(selector.load(std::memory_order_relaxed));

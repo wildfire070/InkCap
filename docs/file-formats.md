@@ -75,6 +75,22 @@ Controls screen. Missing or invalid values retain the current value, which is
 Directional on startup. The setting uses the existing JSON export/import and
 support-preference paths; no binary cache change or cache reset is required.
 
+## Settings: button timing
+
+`longPressDurationMs` and `doublePressThresholdMs` in the global settings JSON
+are milliseconds. Missing, invalid or zero values retain the existing per-input
+defaults; valid nonzero values are 250–1,200 (step 50) and 150–500 (step 10),
+respectively. They affect awake shortcut classification only; no wake NVS or
+book cache format changes.
+
+## Settings: page turn directions
+
+`pageTurnLeft`, `pageTurnRight`, `pageTurnUp`, and `pageTurnDown` are global
+settings JSON values: `1` means Previous Page and `2` means Next Page.
+Missing or invalid values default to Left/Up = Previous and Right/Down = Next.
+These values guide the existing Orientation Aware settings; they do not
+replace button assignments or affect the book cache.
+
 ## Settings: status bar visibility and text size
 
 `statusBarTextSize` in the settings JSON selects Small (`0`, Inter 8), Medium
@@ -100,8 +116,11 @@ settings export/import and the web status-bar editor.
 optional booleans (Center Status Bar). Missing values default to `false`. When
 `true`, that bar draws every non-empty slot as one centered row in slot order.
 `readerStatusBars.top.separator` and `readerStatusBars.bottom.separator` pick the
-glyph between items: bullet `•` (`0`), en dash `–` (`1`), or `|` (`2`). Missing
-or invalid values fall back to the bullet. Bar height and reader pagination are
+glyph between items: bullet `•` (`0`), en dash `–` (`1`), vertical bar `|` (`2`),
+or middle dot `·` (`3`). Missing or invalid values fall back to the bullet.
+The optional `alignedSeparator` field on each bar uses the same glyph values,
+plus Off (`4`, the default). It applies only between items in each left or
+right group when centering is off. Bar height and reader pagination are
 unaffected. These fields round-trip through settings export/import and the web
 status-bar editor.
 
@@ -127,6 +146,8 @@ Version 6 appends two signed 32-bit values after the page count and before page 
 
 Version 5 adds signed `characterSpacing` (-5..5) after the source file size in the index header. A changed spacing value or older version rebuilds pagination around the stored text position. Home reads this same header before displaying reading progress.
 
+When a reader closes before pagination finishes, `index.part` stores the same header and offset format for the measured prefix. The last offset starts the next unmeasured page. Only the TXT reader resumes this file after checking the layout and offsets. Home and Sleep use `index.bin` for complete indexes.
+
 ## TXT `progress.bin`
 
 Each TXT cache stores a six-byte progress record: a little-endian `u16` page
@@ -139,6 +160,13 @@ bar geometry changed while the book was closed. Offset zero is valid only for
 page zero; a zero offset with a later page, an out-of-range offset, or a legacy
 short record falls back to the saved page number. The loader tolerates existing
 two- and four-byte page records. The stored page is clamped to the rebuilt index.
+
+## EPUB footnote preview caches
+
+Footnote previews use their own section cache suffix, `_fn2_<anchor hash>`.
+Older `_fn_` previews are no longer loaded: they may begin at a shared
+endnotes wrapper instead of the selected note. The binary layout and ordinary
+chapter caches are unchanged. Clearing a book cache also removes old previews.
 
 ## `epub_<hash>/links.bin`
 
@@ -653,9 +681,15 @@ if (parsedSize != fileSize) {
 }
 ```
 
+## TXT `auto_fit_line_spacing.bin`
+
+A TXT cache directory can contain one byte: 0 inherits the global setting,
+1 turns auto-fit off, and 2 turns it on. Invalid or missing records inherit.
+The setting changes text and rule positions only; saved page offsets are unchanged.
+
 ## `reader_settings.bin`
 
-### Version 17
+### Version 18
 
 Each EPUB cache directory may contain `reader_settings.bin`. Missing files mean
 the book uses global Reader settings and the default auto-page-turn interval.
@@ -680,6 +714,12 @@ Version 11 appends the image-grayscale toggle after the mask and moves the SD-fo
 mask bit from 18 to 19. Older records retain their existing overrides and inherit
 the global image-grayscale setting. This drawing-only setting does not invalidate
 EPUB layout or image caches.
+Version 18 appends `u8 autoFitLineSpacing` (0 off, 1 on), with override bit 25.
+Version 18 always includes the preceding `wordHoldAction` byte (3 means inherit).
+Books without the new override keep using v16 or v17. Existing records and
+books with no override inherit the global auto-fit setting. Changing its
+effective value selects a separate EPUB layout cache.
+
 Version 17 appends `u8 wordHoldAction` when the book overrides the global
 Long-press Text setting. Books that use the global setting are still saved as
 version 16. Versions 1–16 inherit the global action. This setting does not
@@ -739,7 +779,8 @@ struct ReaderSettingsBin {
     u8 textDarkness; // 0 Normal, 1 Dark, 2 Darker; override bit 22
     u8 twoToneTextAA; // 0 off, 1 on; override bit 23
     u8 ruledLines; // 0 Off, 1 Light, 2 Medium, 3 Dark; override bit 24
-    u8 wordHoldAction; // version 17 only: 0 Look Up, 1 Clip, 2 Ask
+    u8 wordHoldAction; // v17+: 0 Look Up, 1 Clip, 2 Ask, 3 inherit (v18)
+    u8 autoFitLineSpacing; // v18+: 0 off, 1 on; override bit 25
 };
 ```
 
@@ -940,10 +981,12 @@ Binary layout:
     UTF-8 bytes (the current in-app limit is `4096` bytes, defined by
     `CLIPPING_TEXT_MAX`)
 
-The clipping selector has a separate navigation bound: it exposes at most
-`240` visible words from at most three pages. This is a bounded in-memory
-selection window for low-memory devices, not a character-count limit. The
-selected text is still stored separately and is limited to `4096` UTF-8 bytes.
+The direct clipping selector keeps endpoint positions within one cached EPUB
+spine item. It loads one page at a time and reuses a window of up to 240
+visible word positions in internal RAM, or 1,024 when its PSRAM allocation
+succeeds. Those numbers are buffer capacities, not selection limits. The
+separate dictionary selection flow retains its own navigation bounds. Saving
+a clipping still has a limit of 4,096 UTF-8 bytes.
 
 Version 7 adds stable source ranges: zero-based Unicode codepoint positions in
 that spine item's decoded body text. Head/style/script/title and ruby fallback
@@ -1021,6 +1064,14 @@ book is renamed or moved outside CrossInk, the path hash changes, so the old
 clipping file may no longer be associated with the book until the file is moved
 back or the clipping store is migrated.
 
+## EPUB Home progress display cache
+
+`progress_percent.bin` holds a packed four-byte magic, one-byte version, and
+two-byte percentage in basis points. Version 2 reserves 10000 for a final page
+confirmed by the reader's completed layout. Version 1 remains readable, but its
+rounded number cannot prove that the reader reached the final page. This cache
+does not determine saved reading position or finished-book sync.
+
 ## EPUB `progress.bin` and alternating save slots
 
 EPUB progress uses `progress.bin` and `progress.bin.bak` as alternating slots.
@@ -1049,6 +1100,15 @@ can expose a position one save behind; after a downgrade, legacy writes do not
 override a surviving versioned slot on re-upgrade. Export or back up both slots
 before switching firmware. This change does not invalidate EPUB layout caches.
 TXT and XTC progress formats are unchanged.
+
+When a reader exits before EPUB reflow finishes, the disposable 34-byte
+`layout/reflow-v1.bin` hint records the page last shown. It contains the
+three 32-bit completed-layout identity values, the 32-bit saved text offset,
+16-bit spine, saved page and count, 16-bit starting paragraph and preview
+page, the 32-bit page-start offset and an IEEE CRC-32 over the first 30 bytes.
+All fields are little-endian. The hint is local to the book and applies only
+to matching progress and layout. Missing or damaged hints fall back to normal
+text-position resume. Neither progress slot depends on this file.
 
 When opening an EPUB with no CrossInk progress slots, CrossInk can also read
 a legacy progress record from CrossPoint's
@@ -1306,7 +1366,35 @@ A missing or mismatched record falls back to individual chapter cache checks.
 
 ## `section.bin`
 
-### Version 135 (current development)
+### Version 138 (current development)
+
+Each page appends a two-byte effective Auto-fit Line Spacing readout (tenths
+of a percent; zero if not fitted). The in-memory page holds the same 16-bit
+value with no separate allocation. The user’s base setting stays separate.
+Complete sections use 138. Suspended sections use `0xA5` and store a 16-bit
+paragraph number after the two watermark fields. This preserves the preview
+page break when pagination continues. Ordinary builds store zero. Both prior
+`0xA4` formats rebuild without changing saved reading positions.
+The Auto-fit layout identity also invalidates cached fitted pages as illustrated
+pages gain support.
+
+### Version 137
+
+Arabic AE (U+06D5) uses its connected form when joined to the preceding letter.
+Complete sections use version 137 and suspended sections use `0xA3`. Both
+rebuild automatically; the binary payload and saved reading position are unchanged.
+Auto-fit Line Spacing uses a distinct layout identity within these versions.
+Toggling it rebuilds complete and suspended layouts with the same page breaks.
+
+### Version 136
+
+Chapter layouts apply only the stylesheets linked from their XHTML, in link
+order. Complete and suspended layouts rebuild (136 and `0xA2` respectively);
+the binary layout and saved reading position are unchanged. Compiled stylesheet
+sets use the existing revision 27 CSS format under `chapter_css/<hash>/`;
+the book-wide CSS cache still provides font and size metadata.
+
+### Version 135
 
 Inline ornaments respect their container width, paragraph indent and neighboring text.
 Left floats use standalone image placement. PageImage uses bit 0 of its flags byte
@@ -2078,6 +2166,7 @@ struct Page {
 
     u8 publisherPageMarkerCount;
     PublisherPageMarker publisherPageMarkers[publisherPageMarkerCount];
+    u16 fittedLineSpacingTenths; // v138+: zero if not fitted
 };
 
 struct AnchorEntry {
@@ -2552,24 +2641,35 @@ cache cleanup and follows the configured KOReader document identity at capture.
 writes, CRC validation, and `.tmp`/`.bak` recovery. Fields are written separately
 in the firmware's little-endian integer representation, without struct padding:
 
-| Field                                     | Bytes |
-| ----------------------------------------- | ----: |
-| Format version (1 or 2)                   |     1 |
-| Session ID, ASCII hex without terminator  |    32 |
-| Document ID, ASCII hex without terminator |    32 |
-| UTC start timestamp, seconds             |     8 |
-| UTC end timestamp, seconds               |     8 |
-| Cumulative active reading seconds         |     4 |
-| Signed UTC offset, minutes                |     2 |
-| Start progress, signed permille (v2 only) |     2 |
-| End progress, signed permille (v2 only)   |     2 |
-| CRC32 over preceding bytes                |     4 |
+| Field                                                      | Bytes |
+| ---------------------------------------------------------- | ----: |
+| Format version (1, 2, or 3)                                |     1 |
+| Session ID, ASCII hex without terminator                   |    32 |
+| Document ID, ASCII hex without terminator                  |    32 |
+| UTC start timestamp, seconds                               |     8 |
+| UTC end timestamp, seconds                                 |     8 |
+| Cumulative active reading seconds                          |     4 |
+| Signed UTC offset, minutes                                 |     2 |
+| Start progress, signed permille (v2+)                      |     2 |
+| End progress, signed permille (v2+)                        |     2 |
+| Daily progress row count (v3; 0–2)                         |     1 |
+| Per row: local day index, start and furthest progress (v3) |     8 |
+| CRC32 over preceding bytes                                 |     4 |
 
 Version 2 stores the displayed book progress of the first and last accepted reading intervals.
 Values range from 0 to 1000 (100%), or -1 when unavailable. The end may precede the start
 when reading backwards. A jump alone contributes no reading time. Version 1 has no endpoints.
 Session uploads include `start_progress_permille` and `end_progress_permille` as integers or JSON null.
-Older servers may acknowledge the session without storing its positions.
+Version 3 additionally stores the first and furthest observed positions for each reader-local date.
+Each row has a uint32 day index since 2000-01-01 and two int16 permille values.
+The date comes from the accepted page interval's start; a page held past midnight does not
+invent a new position on the second day. Daily ranges only cover observed positions on that date;
+a change between days with no matching observation is not assumed to be reading.
+This does not split the session or change its duration.
+Uploads carry optional `daily_progress` rows with `date` (YYYY-MM-DD),
+`start_progress_permille`, and `end_progress_permille`. Versions 1 and 2 still load.
+Older servers may acknowledge the session without storing its positions. Older firmware cannot
+read pending version 3 records; sync them to a compatible server before downgrading.
 
 Session IDs remain unchanged as checkpoints grow and across upload retries.
 Uploads use the existing stats credentials and privacy switches. Manual stats sync
@@ -2825,3 +2925,12 @@ Then, for GSUB and then GPOS: `stageCount` and `lookupCount` (`u16` each),
 `stageCount` stages (`u16` lookups before the stage ends, `u8` `ot::Pause`
 run after it, `u8` reserved) and `lookupCount` lookups (`u16` lookup index,
 `u8` lookup flags, `u8` reserved, `u32` mask).
+
+## EPUB `reader-manifests.bin`
+
+Optional for unprotected books. Nine little-endian 32-bit words hold the source
+identity (same six words as the terminal CSS marker, version 1 and limit 65536),
+optimizer manifest presence, X-Locations byte count, and CRC32 of the first
+eight words plus the following raw JSON bytes. Zero bytes means no locations.
+Missing or invalid records fall back to the EPUB. Clear the book cache after
+replacing a file while preserving both its size and FAT modification time.

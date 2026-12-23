@@ -272,6 +272,7 @@ void WifiSelectionActivity::onEnter() {
   lastConnectionStatusLogTime = 0;
   lastLoggedWifiStatus = -1;
   manualNetworkListRequested = false;
+  usedFirstAutoConnectionTimeout = false;
   autoAttemptedSsids.clear();
   LOG_INF("WIFI", "loading credentials free=%u maxAlloc=%u", ESP.getFreeHeap(), ESP.getMaxAllocHeap());
   const size_t savedCredentialCount = WIFI_STORE.getCredentialCount();
@@ -403,16 +404,41 @@ void WifiSelectionActivity::startWifiScan(const bool autoScan) {
   WiFi.disconnect();
   delay(100);
 
-  // Start async scan
-  const int scanStartResult = WiFi.scanNetworks(true);  // true = async scan
+  scanRetriesLeft = SCAN_RETRIES;
+  requestWifiScan();
+}
+
+void WifiSelectionActivity::requestWifiScan() {
+  scanRetryPending = false;
+  scanRequestedAt = millis();
+  const int scanStartResult = WiFi.scanNetworks(true);
   LOG_INF("WIFI", "WiFi scan requested (result=%d)", scanStartResult);
   if (scanStartResult != WIFI_SCAN_RUNNING) {
-    LOG_ERR("WIFI", "WiFi scan did not start (result=%d)", scanStartResult);
-    showWifiScanFailure();
+    LOG_DBG("WIFI", "WiFi scan did not start (result=%d)", scanStartResult);
+    handleWifiScanFailure();
   }
 }
 
+void WifiSelectionActivity::handleWifiScanFailure() {
+  // A failed join can leave the radio temporarily unable to start a scan.
+  // Give early failures another chance, but do not repeat normal scan timeouts.
+  if (scanRetriesLeft > 0 && millis() - scanRequestedAt < SCAN_REFUSED_WITHIN_MS) {
+    scanRetryPending = true;
+    return;
+  }
+  showWifiScanFailure();
+}
+
 void WifiSelectionActivity::processWifiScanResults() {
+  if (scanRetryPending) {
+    if (millis() - scanRequestedAt >= SCAN_RETRY_DELAY_MS) {
+      --scanRetriesLeft;
+      LOG_DBG("WIFI", "Retrying WiFi scan (%u retries left)", static_cast<unsigned>(scanRetriesLeft));
+      requestWifiScan();
+    }
+    return;
+  }
+
   const int16_t scanResult = WiFi.scanComplete();
 
   if (scanResult == WIFI_SCAN_RUNNING) {
@@ -422,7 +448,7 @@ void WifiSelectionActivity::processWifiScanResults() {
 
   if (scanResult == WIFI_SCAN_FAILED) {
     LOG_INF("WIFI", "WiFi scan failed");
-    showWifiScanFailure();
+    handleWifiScanFailure();
     return;
   }
 
@@ -708,9 +734,18 @@ void WifiSelectionActivity::showNetworkListFromAutoConnect() {
   requestUpdate();
 }
 
+unsigned long WifiSelectionActivity::selectConnectionTimeout() {
+  if (!autoConnecting) return CONNECTION_TIMEOUT_MS;
+  if (usedFirstAutoConnectionTimeout) return AUTO_CONNECTION_TIMEOUT_MS;
+  // This budget is once per flow, even if the pre-scan failure clears the attempted SSIDs.
+  usedFirstAutoConnectionTimeout = true;
+  return CONNECTION_TIMEOUT_MS;
+}
+
 void WifiSelectionActivity::attemptConnection() {
   state = autoConnecting ? WifiSelectionState::AUTO_CONNECTING : WifiSelectionState::CONNECTING;
   connectionStartTime = millis();
+  connectionTimeoutMs = selectConnectionTimeout();
   {
     // connectedIP/connectionError are read by render()'s renderConnected()/
     // renderConnectionFailed() on the render task with no lock of its own on
@@ -904,8 +939,7 @@ void WifiSelectionActivity::checkConnectionStatus() {
   }
 
   // Check for timeout
-  const unsigned long timeoutMs = autoConnecting ? AUTO_CONNECTION_TIMEOUT_MS : CONNECTION_TIMEOUT_MS;
-  if (millis() - connectionStartTime > timeoutMs) {
+  if (millis() - connectionStartTime > connectionTimeoutMs) {
     WiFi.disconnect();
     {
       RenderLock lock(*this);
@@ -1372,7 +1406,7 @@ void WifiSelectionActivity::buildListScreen(UiApp::ScreenType& screen) {
   // networkStatuses/networkRowItems are built after scan data changes and WiFi
   // teardown, then reused for every repaint. The cached strings outlive the
   // ListItems that borrow their c_str() pointers.
-  fui::ListProps props;
+  auto props = makeUiListProps();
   props.items = networkRowItems.data();
   props.count = static_cast<uint16_t>(networkRowItems.size());
   props.selectedIndex = static_cast<int16_t>(selectedNetworkIndex);

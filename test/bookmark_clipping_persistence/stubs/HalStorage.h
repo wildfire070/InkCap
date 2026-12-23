@@ -80,6 +80,8 @@ class HalFile : public Print {
   bool isDirectory() const { return false; }
   HalFile openNextFile() { return HalFile{}; }
   size_t getName(char*, size_t) const { return 0; }
+  bool allocationFailed() const { return false; }
+  bool iterationFailed() const { return false; }
 
  private:
   std::shared_ptr<HostFileData> data_;

@@ -17,6 +17,7 @@
 #include <HalSystem.h>
 #include <HalTiltSensor.h>
 #include <I18n.h>
+#include <ImageToneProfile.h>
 #include <LibraryBuilder.h>
 #include <LibraryScanSleepToken.h>
 #include <Logging.h>
@@ -149,9 +150,11 @@ inline esp_sleep_wakeup_cause_t esp_sleep_get_wakeup_cause() { return ESP_SLEEP_
 #include "util/ButtonShortcutController.h"
 #include "util/Dictionary.h"
 #include "util/DictionaryRegistry.h"
+#include "util/DoublePress.h"
 #include "util/FrontlightSchedule.h"
 #include "util/ReaderBootGuard.h"
 #include "util/ScreenshotUtil.h"
+#include "util/SdDebugLog.h"
 #include "util/SleepWakePolicy.h"
 
 GfxRenderer renderer(display);
@@ -163,6 +166,17 @@ DictionaryRegistry dictionaryRegistry;
 FontCacheManager fontCacheManager(renderer.getFontMap(), renderer.getSdCardFonts());
 static unsigned long allowSleepAt = 0;
 static ButtonShortcutController buttonShortcutController;
+static DoublePress powerDoublePress;
+static DoublePress quickUnlockDoublePress;
+static uint32_t quickUnlockPressedAt = 0;
+static bool quickUnlockTracking = false;
+
+static void cancelButtonDoublePresses() {
+  powerDoublePress.reset();
+  quickUnlockDoublePress.reset();
+  quickUnlockTracking = false;
+  mappedInputManager.cancelDoublePressContext();
+}
 static unsigned long lastX4ProHomeKeyTapAt = 0;
 static bool x4ProHomeKeyTapPending = false;
 // A held power button can span deep-sleep wake and the first main-loop frame.
@@ -173,7 +187,6 @@ static bool powerButtonReleasedSinceWake = false;
 static bool wakePowerReleasePending = false;
 
 namespace {
-constexpr unsigned long X4PRO_HOME_KEY_DOUBLE_TAP_MS = 300;
 
 struct QuickLockBadgeBackdrop {
   static constexpr int SIZE = 40;
@@ -602,13 +615,13 @@ CrossPointSettings::SHORT_PWRBTN getPowerButtonAction() {
       return CrossPointSettings::SHORT_PWRBTN::IGNORE;
     }
 
-    return mappedInputManager.getHeldTime() < SETTINGS.getPowerButtonLongPressDuration()
+    return mappedInputManager.getPowerHeldTime() < SETTINGS.getPowerButtonLongPressDuration()
                ? static_cast<CrossPointSettings::SHORT_PWRBTN>(SETTINGS.shortPwrBtn)
                : static_cast<CrossPointSettings::SHORT_PWRBTN>(SETTINGS.longPwrBtn);
   }
 
   if (longPowerButtonHandled || !mappedInputManager.isPressed(MappedInputManager::Button::Power) ||
-      mappedInputManager.getHeldTime() < SETTINGS.getPowerButtonLongPressDuration()) {
+      mappedInputManager.getPowerHeldTime() < SETTINGS.getPowerButtonLongPressDuration()) {
     return CrossPointSettings::SHORT_PWRBTN::IGNORE;
   }
 
@@ -622,6 +635,7 @@ CrossPointSettings::SHORT_PWRBTN getPowerButtonAction() {
 }
 
 void notifyQuickLockChanged() {
+  cancelButtonDoublePresses();
   const bool locked = buttonShortcutController.isQuickLocked();
   x4ProHomeKeyTapPending = false;
   mappedInputManager.clearInjectedReleases();
@@ -781,6 +795,42 @@ bool dispatchShortcutAction(const CrossPointSettings::SHORT_PWRBTN action) {
   return handleGlobalPowerButtonAction(action) || activityManager.handleShortcutAction(action);
 }
 
+static bool tryUnlockDoubleButtonPress(const uint32_t now) {
+  using Button = MappedInputManager::Button;
+  const auto trigger = buttonShortcutController.quickLockTrigger();
+  Button button;
+  switch (trigger) {
+    case QuickLockTrigger::DoublePower:
+      button = Button::Power;
+      break;
+    case QuickLockTrigger::SideUpDouble:
+      button = Button::Up;
+      break;
+    case QuickLockTrigger::SideDownDouble:
+      button = Button::Down;
+      break;
+    default:
+      return false;
+  }
+  if (mappedInputManager.wasPressed(button)) {
+    quickUnlockPressedAt = now;
+    quickUnlockTracking = true;
+  }
+  const bool down = mappedInputManager.isPhysicalPressed(button);
+  const bool released = mappedInputManager.wasReleased(button);
+  const uint32_t holdMs = button == Button::Power ? SETTINGS.getPowerButtonLongPressDuration()
+                                                  : SETTINGS.getReaderButtonLongPressDuration();
+  if (quickUnlockTracking && now - quickUnlockPressedAt >= holdMs) {
+    quickUnlockDoublePress.reset();
+    if (released || !down) quickUnlockTracking = false;
+    return false;
+  }
+  const auto click =
+      quickUnlockDoublePress.update(now, down, released && quickUnlockTracking, SETTINGS.getDoublePressThreshold());
+  if (!down) quickUnlockTracking = false;
+  return click == DoublePress::Event::Double && buttonShortcutController.tryUnlockWithTrigger(now, trigger);
+}
+
 ButtonShortcutController::ChordAction configuredChordAction() {
   const auto rawAction = SETTINGS.powerChordAction;
   if (rawAction >= CrossPointSettings::POWER_CHORD_ACTION_COUNT) {
@@ -835,6 +885,10 @@ CrossPointSettings::SHORT_PWRBTN chordPowerAction(const ButtonShortcutController
       return Power::BACK_HOME;
     case Chord::SelectChapter:
       return Power::SELECT_CHAPTER;
+    case Chord::RotateCCW:
+      return Power::ROTATE_CCW;
+    case Chord::RotateCW:
+      return Power::ROTATE_CW;
     case Chord::RotateFlip:
       return Power::ROTATE_FLIP;
     case Chord::FileTransfer:
@@ -992,7 +1046,7 @@ bool handleX4ProHomeKeyQuickLockUnlock() {
   }
 
   const unsigned long now = millis();
-  if (x4ProHomeKeyTapPending && now - lastX4ProHomeKeyTapAt > X4PRO_HOME_KEY_DOUBLE_TAP_MS) {
+  if (x4ProHomeKeyTapPending && now - lastX4ProHomeKeyTapAt > SETTINGS.getHomeDoubleTapThreshold()) {
     x4ProHomeKeyTapPending = false;
   }
   if (!wasX4ProHomeKeyTapped()) {
@@ -1041,19 +1095,33 @@ bool handleX4ProHomeKeyShortcuts() {
     return false;
   }
 
-  const unsigned long now = millis();
-  bool completedPendingTap = false;
-  if (x4ProHomeKeyTapPending && now - lastX4ProHomeKeyTapAt > X4PRO_HOME_KEY_DOUBLE_TAP_MS) {
-    // A single-tap action must wait briefly so the reader does not navigate
-    // away before a second capacitive-key tap can be recognized.
-    x4ProHomeKeyTapPending = false;
+  const auto dispatchSingleTap = [] {
     if (SETTINGS.homeButtonTapAction == CrossPointSettings::HOME_BUTTON_BACK_HOME) {
       // Keep reader menus and other overlays on their existing local Home route.
       mappedInputManager.queueDeferredHomeGesture();
-    } else {
-      executeX4ProHomeButtonAction(SETTINGS.homeButtonTapAction, QuickLockTrigger::HomeTap);
-      completedPendingTap = true;
+      return false;
     }
+    executeX4ProHomeButtonAction(SETTINGS.homeButtonTapAction, QuickLockTrigger::HomeTap);
+    return true;
+  };
+
+#if FREEINK_DEVICE_EEGO_A4
+  // Quick Lock's double-tap unlock is handled separately, before this function.
+  const bool doubleTapDisabled = SETTINGS.homeButtonDoubleTapAction == CrossPointSettings::IGNORE;
+  if (doubleTapDisabled) x4ProHomeKeyTapPending = false;
+#endif
+
+  const unsigned long now = millis();
+  bool completedPendingTap = false;
+  // Do not extend the pre-existing Home tap wait on devices without an assigned double-tap action.
+  const unsigned long doubleTapThreshold = SETTINGS.homeButtonDoubleTapAction == CrossPointSettings::IGNORE
+                                               ? ButtonPressTiming::HOME_DOUBLE_MS
+                                               : SETTINGS.getHomeDoubleTapThreshold();
+  if (x4ProHomeKeyTapPending && now - lastX4ProHomeKeyTapAt > doubleTapThreshold) {
+    // A single-tap action must wait briefly so the reader does not navigate
+    // away before a second capacitive-key tap can be recognized.
+    x4ProHomeKeyTapPending = false;
+    completedPendingTap = dispatchSingleTap();
   }
 
   if (wasX4ProHomeKeyLongPressed()) {
@@ -1067,6 +1135,10 @@ bool handleX4ProHomeKeyShortcuts() {
   }
 
   if (!wasX4ProHomeKeyTapped()) return completedPendingTap;
+
+#if FREEINK_DEVICE_EEGO_A4
+  if (doubleTapDisabled) return dispatchSingleTap();
+#endif
 
   if (!x4ProHomeKeyTapPending) {
     lastX4ProHomeKeyTapAt = now;
@@ -1206,7 +1278,8 @@ struct SleepChargeOverlay {
     // a plugged-in battery from one that is actively charging.
     BaseTheme::drawBatteryOutline(renderer, x, iconY, metrics.batteryWidth, metrics.batteryHeight);
     if (charging) {
-      BaseTheme::drawBatteryLightningBolt(renderer, x + 4, iconY + 2, true);
+      BaseTheme::drawBatteryLightningBolt(
+          renderer, Rect{x + 2, iconY + 2, metrics.batteryWidth - 5, metrics.batteryHeight - 4}, true);
     } else {
       renderer.fillRect(x + 2, iconY + 2, (metrics.batteryWidth - 5) * percent / 100, metrics.batteryHeight - 4, true);
     }
@@ -1403,6 +1476,7 @@ static void sleepWithChargingPreparation(SleepRequest request) {
   BatteryDiagnosticLog::record(BatteryDiagnosticLog::Event::Sleep, BoardConfig::ACTIVE.name);
   std::optional<RenderLock> storageSleepLock;
   if (!RenderLock::heldByCurrentTask()) storageSleepLock.emplace();
+  SdDebugLog::beforeSleep();
   libraryScanSleepToken.save(!library::libraryIndexNeedsRefresh());
   // Flush and stop SDMMC before cutting rails or isolating the bus pads.
 #if FREEINK_DEVICE_PICCO && CROSSINK_BATTERY_DIAG_LOG
@@ -1466,6 +1540,7 @@ static void sleepWithChargingPreparation(SleepRequest request) {
 }
 
 void enterDeepSleep(bool fromTimeout) {
+  cancelButtonDoublePresses();
   sleepWithChargingPreparation({.trigger = fromTimeout ? SleepTrigger::Timeout : SleepTrigger::PowerButton});
 }
 
@@ -1476,8 +1551,13 @@ void setupDisplayAndFonts(const bool seamless, const bool loadReaderResources, b
   display.begin();
 #else
   display.begin(seamless);
+  uint8_t panelGrayLevels[4]{0, 85, 170, 255};
+  display.imageGrayLevels(panelGrayLevels);
+  imageTone::setPanelGrayLevels(panelGrayLevels);
 #endif
   renderer.begin();
+  // Silent restarts and wake routes can paint before loop() first runs.
+  renderer.setFadingFix(SETTINGS.fadingFix && CrossPointSettings::fadingFixSupported());
   renderer.setViewableInsets(HalScreenCalibration::load());
   display.setInverted(SETTINGS.screenInverted != 0);
   // FreeInkUI headers need more than 4 KB once the render loop and nested
@@ -1537,8 +1617,8 @@ void setupDisplayAndFonts(const bool seamless, const bool loadReaderResources, b
   if (!loadReaderResources) {
     LOG_DBG("MAIN", "Deferring SD reader fonts for minimal network boot");
   }
-  // Startup notices and minimal-network screens use translated UI text too.
-  filenameFontSystem.ensureLoaded(renderer);
+  // Set up lazy UI fallback; the first missing character loads it before shaping/drawing.
+  filenameFontSystem.enableOnDemand(renderer);
 }
 
 static bool isolatedBoot = false;
@@ -1829,6 +1909,7 @@ void setup() {
     activityManager.goToFullScreenMessage(StrId::STR_SD_START_ERROR, StrId::STR_SD_START_FAILED);
     return;
   }
+  SdDebugLog::resumeAfterSleep(rawResetReason == ESP_RST_DEEPSLEEP || usbSleepWake);
   if (!FilePublication::recoverAtBoot()) LOG_ERR("MAIN", "Interrupted SD transfer needs recovery");
   logBootHeap("storage ready");
   display.startBegin();
@@ -1847,6 +1928,13 @@ void setup() {
   pluginevents::refreshSubscriptions();
   Storage.installDateTimeCallback(&SETTINGS.clockUtcOffsetQ);
   APP_STATE.loadFromFile();
+  // Cable preparation can open the last book before normal boot dispatch.
+  // Only an intentional restart may reuse a guarded reader path. ReaderBootGuard
+  // (RTC memory) plays the role readerActivityLoadCount used to: discard a path
+  // left over from an interrupted resume unless this is an intentional restart.
+  if ((cablePreparation || !isSilentReboot || !isValidSilentTarget) && ReaderBootGuard::armed()) {
+    APP_STATE.openEpubPath.clear();
+  }
 #ifdef SIMULATOR
   prepareSimulatorSmokeState();
 #endif
@@ -1860,12 +1948,18 @@ void setup() {
   // Normal boot store deferral adapted from Sichroteph/YACP commit
   // 20af8aee8d3e1d560456753b08d1f52e5488621f (MIT). Accessors load these
   // stores when Home, reader bookkeeping, or sync actually need them.
-  if (!isNetworkResume) {
+  if (isNetworkResume) {
+    if (snapshotTarget == static_cast<uint32_t>(NetworkBootTarget::KOREADER_SYNC) ||
+        snapshotTarget == static_cast<uint32_t>(NetworkBootTarget::KOREADER_AUTH) ||
+        snapshotTarget == static_cast<uint32_t>(NetworkBootTarget::FILE_TRANSFER)) {
+      KOREADER_STORE.loadFromFile();
+    }
+  } else if (isSleepWake && (rawResetReason == ESP_RST_DEEPSLEEP || usbSleepWake)) {
+    // The power-button route can also be used on cold boot. Only defer after
+    // actual sleep; dictionary lookups and the selector still validate files.
+    LOG_INF("BOOT", "Deferring dictionary validation on wake");
+  } else {
     Dictionary::isValidDictionary();
-  } else if (snapshotTarget == static_cast<uint32_t>(NetworkBootTarget::KOREADER_SYNC) ||
-             snapshotTarget == static_cast<uint32_t>(NetworkBootTarget::KOREADER_AUTH) ||
-             snapshotTarget == static_cast<uint32_t>(NetworkBootTarget::FILE_TRANSFER)) {
-    KOREADER_STORE.loadFromFile();
   }
   UITheme::getInstance().reload();
   ButtonNavigator::setMappedInputManager(mappedInputManager);
@@ -2280,6 +2374,7 @@ void loop() {
   simulatorHomeKeyInput.update();
 #endif
   if (activityManager.requiresExclusiveStorageLoop()) {
+    cancelButtonDoublePresses();
     // USB Drive owns the USB PHY and raw SD card. Keep the normal serial
     // transfer handler suspended with the other filesystem users.
     activityManager.loop();
@@ -2375,6 +2470,7 @@ void loop() {
   // a page turn, refresh, or other short power-button action.
   if (wakePowerReleasePending && !gpio.isPressed(HalGPIO::BTN_POWER)) {
     wakePowerReleasePending = false;
+    cancelButtonDoublePresses();
     return;
   }
 
@@ -2398,6 +2494,7 @@ void loop() {
     ScreenshotUtil::takeScreenshot(renderer);
   }
   if (screenshotChordResult.consumeInput) {
+    cancelButtonDoublePresses();
     return;
   }
 
@@ -2409,6 +2506,7 @@ void loop() {
       mappedInputManager.buttonSampleTime(), gpio.isPressed(HalGPIO::BTN_UP), gpio.isPressed(HalGPIO::BTN_DOWN),
       configuredSideButtonChordAction(), touchscreenEscapeHatch, modalOwnsInput);
   if (dispatchButtonShortcut(sideButtonShortcutResult) || sideButtonShortcutResult.consumeInput) {
+    cancelButtonDoublePresses();
     lastActivityTime = millis();
     return;
   }
@@ -2418,12 +2516,24 @@ void loop() {
   const bool chordButtonPressed = gpio.isPressed(HalGPIO::BTN_UP);
   const bool shortPowerRelease = gpio.wasReleased(HalGPIO::BTN_POWER) &&
                                  gpio.getPowerButtonHeldTime() < SETTINGS.getPowerButtonLongPressDuration();
+  const auto* inputActivity = activityManager.inputActivity();
+  static const Activity* powerClickOwner = nullptr;
+  if (powerClickOwner != inputActivity || modalOwnsInput) {
+    cancelButtonDoublePresses();
+    powerClickOwner = inputActivity;
+  }
+  const bool powerDoubleEnabled =
+      SETTINGS.doublePwrBtn != CrossPointSettings::IGNORE && powerButtonReleasedSinceWake && millis() >= allowSleepAt &&
+      !modalOwnsInput && inputActivity && !inputActivity->allowPowerAsConfirmInReaderMode() &&
+      (activityManager.isReaderActivity() || activityManager.isHomeActivity() ||
+       isGlobalPowerButtonAction(static_cast<CrossPointSettings::SHORT_PWRBTN>(SETTINGS.shortPwrBtn)));
   const bool quickLockOnShortPower =
-      shortPowerRelease && SETTINGS.shortPwrBtn == CrossPointSettings::SHORT_PWRBTN::QUICK_LOCK;
+      !powerDoubleEnabled && shortPowerRelease && SETTINGS.shortPwrBtn == CrossPointSettings::SHORT_PWRBTN::QUICK_LOCK;
   const auto shortcutResult = buttonShortcutController.update(
       mappedInputManager.buttonSampleTime(), powerPressed, chordButtonPressed, shortPowerRelease, quickLockOnShortPower,
       configuredChordAction(), modalOwnsInput);
   if (dispatchButtonShortcut(shortcutResult)) {
+    cancelButtonDoublePresses();
     lastActivityTime = millis();
     return;
   }
@@ -2434,6 +2544,11 @@ void loop() {
     // is active; ordinary smoke scenarios still wait for unlocked input.
     if (std::getenv("CROSSINK_SIMULATOR_SMOKE_QUICK_LOCK_TOUCH_RECOVERY")) runSimulatorSmokeTestTick();
 #endif
+    if (tryUnlockDoubleButtonPress(mappedInputManager.buttonSampleTime())) {
+      notifyQuickLockChanged();
+      lastActivityTime = millis();
+      return;
+    }
     const bool longPowerPressed =
         powerPressed && gpio.getPowerButtonHeldTime() >= SETTINGS.getPowerButtonLongPressDuration();
     if (buttonShortcutController.tryUnlockLongPower(mappedInputManager.buttonSampleTime(), longPowerPressed)) {
@@ -2445,22 +2560,25 @@ void loop() {
             mappedInputManager.buttonSampleTime(), mappedInputManager.isPressed(MappedInputManager::Button::Up),
             mappedInputManager.wasPressed(MappedInputManager::Button::Up),
             mappedInputManager.wasReleased(MappedInputManager::Button::Up),
-            SETTINGS.sideButtonUpLong != CrossPointSettings::IGNORE,
+            mappedInputManager.readerNavigationLongAction(MappedInputManager::Button::Up) != CrossPointSettings::IGNORE,
             mappedInputManager.isPressed(MappedInputManager::Button::Down),
             mappedInputManager.wasPressed(MappedInputManager::Button::Down),
             mappedInputManager.wasReleased(MappedInputManager::Button::Down),
-            SETTINGS.sideButtonDownLong != CrossPointSettings::IGNORE, ReaderUtils::SKIP_HOLD_MS)) {
+            mappedInputManager.readerNavigationLongAction(MappedInputManager::Button::Down) !=
+                CrossPointSettings::IGNORE,
+            SETTINGS.getReaderButtonLongPressDuration())) {
       notifyQuickLockChanged();
       lastActivityTime = millis();
       return;
     }
-    if (buttonShortcutController.tryUnlockFront(
-            mappedInputManager.buttonSampleTime(), mappedInputManager.isPressed(MappedInputManager::Button::Left),
-            mappedInputManager.wasPressed(MappedInputManager::Button::Left),
-            mappedInputManager.wasReleased(MappedInputManager::Button::Left),
-            mappedInputManager.isPressed(MappedInputManager::Button::Right),
-            mappedInputManager.wasPressed(MappedInputManager::Button::Right),
-            mappedInputManager.wasReleased(MappedInputManager::Button::Right), ReaderUtils::SKIP_HOLD_MS)) {
+    if (buttonShortcutController.tryUnlockFront(mappedInputManager.buttonSampleTime(),
+                                                mappedInputManager.isPressed(MappedInputManager::Button::Left),
+                                                mappedInputManager.wasPressed(MappedInputManager::Button::Left),
+                                                mappedInputManager.wasReleased(MappedInputManager::Button::Left),
+                                                mappedInputManager.isPressed(MappedInputManager::Button::Right),
+                                                mappedInputManager.wasPressed(MappedInputManager::Button::Right),
+                                                mappedInputManager.wasReleased(MappedInputManager::Button::Right),
+                                                SETTINGS.getReaderButtonLongPressDuration())) {
       mappedInputManager.suppressNextFrontRelease(MappedInputManager::Button::Left);
       mappedInputManager.suppressNextFrontRelease(MappedInputManager::Button::Right);
       notifyQuickLockChanged();
@@ -2493,7 +2611,10 @@ void loop() {
 
   // The entire chord is consumed until both buttons are released, so the
   // Power release cannot also run its ordinary short-press action.
-  if (shortcutResult.consumeInput) return;
+  if (shortcutResult.consumeInput) {
+    cancelButtonDoublePresses();
+    return;
+  }
 
 #ifdef SIMULATOR
   if (gpio.consumeSimulatorSleepRequest()) {
@@ -2521,6 +2642,33 @@ void loop() {
     return;
   }
 
+  if (powerDoubleEnabled) {
+    using Button = MappedInputManager::Button;
+    const bool released = mappedInputManager.wasReleased(Button::Power);
+    const bool down = mappedInputManager.isPressed(Button::Power);
+    const bool held =
+        (down || released) && mappedInputManager.getPowerHeldTime() >= SETTINGS.getPowerButtonLongPressDuration();
+    if (held || mappedInputManager.isPowerReleaseSuppressed()) {
+      powerDoublePress.reset();
+    } else {
+      const auto click = powerDoublePress.update(mappedInputManager.buttonSampleTime(), down, released,
+                                                 SETTINGS.getDoublePressThreshold());
+      mappedInputManager.setPowerDoublePressFrame(true, released && click != DoublePress::Event::Single,
+                                                  click == DoublePress::Event::Single);
+      if (click == DoublePress::Event::Double) {
+        const auto action = static_cast<CrossPointSettings::SHORT_PWRBTN>(SETTINGS.doublePwrBtn);
+        if (action == CrossPointSettings::QUICK_LOCK)
+          handleGlobalPowerButtonAction(action, QuickLockTrigger::DoublePower);
+        else
+          dispatchShortcutAction(action);
+        lastActivityTime = millis();
+        return;
+      }
+    }
+  } else {
+    powerDoublePress.reset();
+  }
+
   // Do not feed the wake gesture into getPowerButtonAction(). In particular,
   // the release edge can otherwise run the configured short/long Power action
   // in the same loop that arms the post-wake guard.
@@ -2530,14 +2678,19 @@ void loop() {
     }
   } else if (millis() >= allowSleepAt) {
     const auto powerAction = getPowerButtonAction();
+    // Menus that request Power-as-Confirm own reader-only Power actions.
+    // Keep actions that are available outside the reader (e.g. sleep) global.
+    const bool menuOwnsReaderPower = inputActivity && inputActivity->isBookReaderActivity() &&
+                                     inputActivity->allowPowerAsConfirmInReaderMode() &&
+                                     !isGlobalPowerButtonAction(powerAction);
     if (powerAction == CrossPointSettings::SHORT_PWRBTN::QUICK_LOCK) {
-      const bool longPower = gpio.getPowerButtonHeldTime() >= SETTINGS.getPowerButtonLongPressDuration();
+      const bool longPower = mappedInputManager.getPowerHeldTime() >= SETTINGS.getPowerButtonLongPressDuration();
       if (handleGlobalPowerButtonAction(powerAction,
                                         longPower ? QuickLockTrigger::LongPower : QuickLockTrigger::ShortPower)) {
         lastActivityTime = millis();
         return;
       }
-    } else if (dispatchShortcutAction(powerAction)) {
+    } else if (!menuOwnsReaderPower && dispatchShortcutAction(powerAction)) {
       lastActivityTime = millis();
       return;
     }
@@ -2608,6 +2761,10 @@ void loop() {
   mappedInputManager.clearDeferredHomeGesture();
 #endif
   const unsigned long activityDuration = millis() - activityStartTime;
+  if (!activityManager.requiresExclusiveStorageLoop() && SdDebugLog::active()) {
+    SdDebugLog::poll();
+    if (!SdDebugLog::active()) activityManager.requestUpdate();
+  }
   // A blocking activity (for example an OPDS download) is not idle time.
   lastActivityTime += activityDuration;
 
@@ -2656,7 +2813,13 @@ void loop() {
     if (millis() - lastActivityTime >= HalPowerManager::IDLE_POWER_SAVING_MS) {
       // If we've been inactive for a while, increase the delay to save power
       powerManager.setPowerSaving(true);  // Lower CPU frequency after extended inactivity
+#if FREEINK_DEVICE_EEGO_A4
+      // The A4's GSLX680 is polled, not an input-wake source. A short
+      // capacitive Home tap can start and end inside the normal 50 ms wait.
+      waitForInput(16);
+#else
       waitForInput(50);
+#endif
     } else {
       // Short delay to prevent tight loop while still being responsive
       waitForInput(inputPollDelayMs);
