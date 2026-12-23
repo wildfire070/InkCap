@@ -534,6 +534,9 @@ bool ZipFile::prepareDirectoryCache() {
     LOG_ERR("ZIP", "Directory cache read failed; using SD scan");
     return false;
   }
+  // The SD spine cursor scans to the end of the directory and uses C strings.
+  // Keep it for understated directories or names containing an embedded NUL.
+  cache.spineSafe = cache.offset <= zipDetails.eocdOffset && cache.length == zipDetails.eocdOffset - cache.offset;
   size_t offset = 0;
   for (uint32_t i = 0; i < cache.count; ++i) {
     if (offset > cache.length || cache.length - offset < 46 || directoryU32(bytes.get() + offset) != 0x02014b50) {
@@ -545,12 +548,23 @@ bool ZipFile::prepareDirectoryCache() {
     if (length > cache.length - offset || directoryU16(entry + 34) != 0 || directoryU32(entry + 20) == UINT32_MAX ||
         directoryU32(entry + 24) == UINT32_MAX || directoryU32(entry + 42) >= cache.offset)
       return false;
+    if (memchr(entry + 46, 0, directoryU16(entry + 28))) cache.spineSafe = false;
     offset += length;
   }
   // Never install a partially parsed directory, or unsupported trailing records.
   if (offset != cache.length) return false;
   LOG_DBG("ZIP", "PSRAM directory: %u entries, %u bytes", cache.count, cache.length);
   cache.bytes = std::move(bytes);
+  return true;
+}
+
+bool ZipFile::useCachedSpineDirectory(ZipDirectoryCache& cache) {
+  if (!isOpen() || !cache.bytes || !cache.spineSafe || cache.path != filePath || cache.fileSize != file.size() ||
+      cache.modified != file.modificationTime())
+    return false;
+  directoryCache = &cache;
+  sequentialSizes = true;
+  lastCentralDirPosValid = false;
   return true;
 }
 
@@ -591,20 +605,27 @@ bool ZipFile::loadFileStatSlim(const char* filename, FileStatSlim* fileStat, uin
   const ScopedOpenClose zip{*this};
   if (!zip) return false;
 
-  if (prepareDirectoryCache()) {
+  if (sequentialSizes || prepareDirectoryCache()) {
     const auto& cache = *directoryCache;
     const std::string_view wanted(filename);
-    size_t offset = 0;
+    // Match the SD cursor's wrap and duplicate-name order for chapter sizes only.
+    size_t offset = sequentialSizes && lastCentralDirPosValid ? lastCentralDirPos : 0;
     for (uint32_t i = 0; i < cache.count; ++i) {
+      if (offset == cache.length) offset = 0;
       const uint8_t* entry = cache.bytes.get() + offset;
       const uint16_t nameLength = directoryU16(entry + 28);
+      offset += 46u + nameLength + directoryU16(entry + 30) + directoryU16(entry + 32);
+      if (sequentialSizes && nameLength > ZIP_MAX_STORED_NAME_LEN) continue;
       if (wanted == std::string_view(reinterpret_cast<const char*>(entry + 46), nameLength)) {
+        if (sequentialSizes) {
+          lastCentralDirPos = offset;
+          lastCentralDirPosValid = true;
+        }
         *fileStat = {directoryU16(entry + 10), directoryU32(entry + 20), directoryU32(entry + 24),
                      directoryU32(entry + 42)};
         if (crc) *crc = directoryU32(entry + 16);
         return true;
       }
-      offset += 46u + nameLength + directoryU16(entry + 30) + directoryU16(entry + 32);
     }
     return false;
   }
@@ -784,6 +805,8 @@ bool ZipFile::close() {
     // Explicit close() required: member variable persists beyond function scope
     file.close();
   }
+  if (sequentialSizes) directoryCache = nullptr;
+  sequentialSizes = false;
   lastCentralDirPos = 0;
   lastCentralDirPosValid = false;
   return true;
@@ -901,7 +924,8 @@ int ZipFile::fillFileStatSlims(const SizeTarget* targets, const size_t targetCou
 }
 
 int ZipFile::fillEntryIdentities(const EntryTarget* targets, const size_t targetCount, EntryIdentity* identities,
-                                 const size_t identityCount, const size_t exactScanEntryLimit) {
+                                 const size_t identityCount, const size_t exactScanEntryLimit,
+                                 const size_t exactScanByteLimit) {
   if (targets == nullptr || identities == nullptr || targetCount == 0) {
     return 0;
   }
@@ -911,9 +935,10 @@ int ZipFile::fillEntryIdentities(const EntryTarget* targets, const size_t target
 
   if (!loadZipDetails()) return -1;
   const bool rejectAmbiguous = exactScanEntryLimit != 0;
-  if (rejectAmbiguous && (zipDetails.totalEntries > exactScanEntryLimit || zipDetails.centralDirSize > 64 * 1024 ||
-                          zipDetails.eocdOffset < zipDetails.centralDirOffset ||
-                          zipDetails.eocdOffset - zipDetails.centralDirOffset != zipDetails.centralDirSize)) {
+  if (rejectAmbiguous &&
+      (zipDetails.totalEntries > exactScanEntryLimit || zipDetails.centralDirSize > exactScanByteLimit ||
+       zipDetails.eocdOffset < zipDetails.centralDirOffset ||
+       zipDetails.eocdOffset - zipDetails.centralDirOffset != zipDetails.centralDirSize)) {
     return -1;
   }
 

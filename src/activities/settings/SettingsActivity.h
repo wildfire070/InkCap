@@ -27,6 +27,9 @@ enum class SettingAction {
   DisplayStatusBar,
   CustomiseReaderMenu,
   ScreenCalibration,
+#if FREEINK_DEVICE_EEGO_A4
+  EegoDisplayCalibration,
+#endif
   KOReaderSync,
   OPDSBrowser,
   Plugins,
@@ -40,6 +43,7 @@ enum class SettingAction {
   ControlsHomeButton,
   ControlsFrontButtons,
   ControlsSideButtons,
+  ControlsPageTurnDirections,
   ControlsTapsGestures,
   ControlsTwoFingerSwipe,
   ControlsEdgeGestures,
@@ -68,6 +72,7 @@ enum class SettingAction {
   TtfRendering,
   ClockSync,
   CalibrateDisplay,
+  RecordDebugLog,
 };
 
 struct SettingInfo {
@@ -241,6 +246,9 @@ inline bool settingShowsNavigationCaret(const SettingInfo& setting) {
 
 class SettingsActivity final : public Activity {
 #ifdef SIMULATOR
+  bool simulatorPageTurnHelpComplete = false;
+#endif
+#ifdef SIMULATOR
   friend struct ScreenCalibrationSmokeTest;
   friend struct ReaderDrawerLayoutSmokeTest;
 #endif
@@ -270,6 +278,7 @@ class SettingsActivity final : public Activity {
   std::vector<SettingInfo> controlsHomeButtonSettings;
   std::vector<SettingInfo> controlsFrontButtonSettings;
   std::vector<SettingInfo> controlsSideButtonSettings;
+  std::vector<SettingInfo> pageTurnDirectionsSettings;
   std::vector<SettingInfo> controlsTapsGesturesSettings;
   std::vector<SettingInfo> controlsTwoFingerSwipeSettings;
   std::vector<SettingInfo> controlsEdgeGestureSettings;
@@ -301,6 +310,9 @@ class SettingsActivity final : public Activity {
   SettingAction parentSubmenu = SettingAction::None;
 
   OptionPopup optionPopup;
+#if FREEINK_DEVICE_EEGO_A4
+  bool eegoDisplayCalibrationPending = false;
+#endif
   HeapObject<I18n::Catalog> languageCatalog;
   I18n::Option pendingLanguage;
   bool languageDownloadsOpen = false;
@@ -359,6 +371,7 @@ class SettingsActivity final : public Activity {
   void openFilenameFontPicker();
   void applyLanguage(const I18n::Option& selected);
   void openIdleTimeThresholdPicker();
+  void openButtonTimingPicker(const SettingInfo& setting);
   void toggleCurrentSetting();
   void openSleepTimeoutPicker();
   void openLineHeightPicker();
@@ -380,6 +393,18 @@ class SettingsActivity final : public Activity {
   void enableTouchscreenRecovery() { touchscreenRecovery = true; }
 #ifdef SIMULATOR
   void simulatorOpenFrontButtons();
+  void simulatorOpenPageTurnDirections() {
+    selectedCategoryIndex = 2;
+    activeSubmenu = SettingAction::ControlsPageTurnDirections;
+    setCurrentSettingsForCategory();
+    selectedSettingIndex = 1;
+  }
+  bool simulatorLastPageTurnRowVisible() const {
+    return selectedSettingIndex - 1 == 3 && topIndex <= 3 && topIndex + visibleRows > 3;
+  }
+  bool simulatorPageTurnHelpFits() const {
+    return simulatorPageTurnHelpComplete && settingsCount == 4 && visibleRows >= 1;
+  }
   int simulatorCategoryIndex() const { return selectedCategoryIndex; }
   int simulatorSelectedIndex() const { return selectedSettingIndex; }
   bool simulatorOptionPopupActive() const { return optionPopup.isActive(); }

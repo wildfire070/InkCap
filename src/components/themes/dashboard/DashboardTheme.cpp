@@ -2,6 +2,7 @@
 
 #include <Bitmap.h>
 #include <Epub.h>
+#include <FreeInkUIGfxRenderer.h>
 #include <FsHelpers.h>
 #include <GfxRenderer.h>
 #include <HalClock.h>
@@ -11,6 +12,7 @@
 #include <Xtc.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <numeric>
@@ -61,6 +63,7 @@ constexpr int kFooterIconSize = 24;
 constexpr int kFooterIconTextGap = 18;
 constexpr int kFooterBottomGap = 57;
 constexpr int kCompanionColumnBottomMargin = 16;
+constexpr int kFooterPairGap = 12;
 constexpr int kStatsRowCount = 7;
 constexpr int kStatsRowCountX4 = 6;
 constexpr int kStatsValueLabelGap = 1;
@@ -89,6 +92,36 @@ Rect coverRectForScreen(const GfxRenderer& renderer, const Rect& rect) {
   return Rect{inset + (gpio.deviceIsX3() ? kPairInwardShiftX3 : 0), rect.y + kTopInset, coverW, coverH};
 }
 
+namespace fui = freeink::ui;
+
+int readerTypeTextWidth(const int footerWidth) {
+  return std::max(1, footerWidth / 2 - kFooterPairGap - kFooterIconSize - kFooterIconTextGap);
+}
+
+fui::TextStyle readerTypeTextStyle() {
+  fui::TextStyle style{};
+  style.font = fui::GfxRendererTarget::FONT_SMALL;
+  style.maxLines = 16;
+  style.align = fui::TextAlign::Center;
+  return style;
+}
+
+int readerTypeFooterHeight(const GfxRenderer& renderer, const int footerWidth) {
+  fui::GfxRendererTarget target(renderer);
+  target.setFont(fui::GfxRendererTarget::FONT_SMALL, UI_10_FONT_ID);
+  const auto style = readerTypeTextStyle();
+  const auto width = static_cast<int16_t>(readerTypeTextWidth(footerWidth));
+  // Reserve the tallest possible translated label, independent of reading statistics.
+  // Changing the dominant reading time must not move a retained cover bitmap.
+  constexpr std::array labels{StrId::STR_STATS_NEW_READER, StrId::STR_STATS_MORNING_READER,
+                              StrId::STR_STATS_AFTERNOON_READER, StrId::STR_STATS_EVENING_READER,
+                              StrId::STR_STATS_NIGHT_READER};
+  return std::accumulate(labels.begin(), labels.end(), kFooterIconSize, [&](int height, StrId id) {
+    return std::max(
+        height, static_cast<int>(fui::measureWrappedText(target, I18n::getInstance().get(id), style, width).height));
+  });
+}
+
 struct DashboardLayout {
   Rect cover;
   Rect stats;
@@ -109,7 +142,7 @@ DashboardLayout layoutForContent(const GfxRenderer& renderer, Rect content) {
   content.y += topInset;
   content.height -= topInset;
 
-  const int footerH = halClock.isAvailable() ? std::max(kFooterIconSize, renderer.getLineHeight(UI_10_FONT_ID))
+  const int footerH = halClock.isAvailable() ? readerTypeFooterHeight(renderer, content.width)
                                              : renderer.getLineHeight(UI_12_FONT_ID) + kStatsValueLabelGap +
                                                    renderer.getLineHeight(UI_10_FONT_ID);
   const int bottom = content.y + content.height;

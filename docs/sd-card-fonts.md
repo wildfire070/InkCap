@@ -37,6 +37,10 @@ presets already include this range and do not need regeneration for this fix.
 The maintained `build-sd-fonts.py` pipeline adds `builtin`, so its existing packs
 also already request these marks.
 
+The local `cjk` preset also includes Enclosed CJK Letters and Months
+(U+3200–U+32FF), including ㈱, ㉑, and ㋐. Regenerate and replace older CJK
+`.cpfont` files from a source font containing those glyphs to add them.
+
 New Font Downloads packs use FreeType auto-hinting when generating the bitmaps.
 Already installed packs keep their original rendering until replaced. The catalog
 builder allows `force_autohint: false` for a family that needs FreeType’s default
@@ -92,6 +96,10 @@ There are three ways to install fonts:
 ### Option 2: Download from device
 
 This option downloads pre-built `.cpfont` packs straight to the reader.
+If an installed TTF or OTF family matches a catalog name, it is shown as
+installed, not as an available bitmap update. Remove the outline font
+explicitly using the web font manager or the SD card before switching to
+the catalog bitmap family.
 
 1. Go to **Settings > Reader > Font Options > Download Fonts**
 2. Connect to Wi-Fi if asked

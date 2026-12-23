@@ -28,6 +28,7 @@ struct ZipDirectoryCache {
   uint32_t offset = 0;
   uint32_t length = 0;
   uint16_t count = 0;
+  bool spineSafe = false;
   bool attempted = false;
 
   // Populated once per reading session (Epub::prewarmSpineZipStats) on boards
@@ -43,6 +44,7 @@ struct ZipDirectoryCache {
   void clear() {
     bytes.reset();
     path.clear();
+    spineSafe = false;
     attempted = false;
     spineStats.reset();
     spineStatCount = 0;

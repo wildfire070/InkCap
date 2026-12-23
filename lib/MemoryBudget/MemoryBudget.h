@@ -45,11 +45,6 @@ constexpr uint32_t EPUB_INLINE_IMAGE_SD_FONT_RELEASE_MIN_FREE = 120U * 1024U;
 constexpr uint32_t EPUB_INLINE_IMAGE_SD_FONT_RELEASE_MIN_MAX_ALLOC = 80U * 1024U;
 constexpr uint32_t OPTIONAL_EPUB_REBUILD_MIN_FREE = 96U * 1024U;
 constexpr uint32_t OPTIONAL_EPUB_REBUILD_MIN_MAX_ALLOC = 48U * 1024U;
-// Prerendering the adjacent page during a turn's refresh: a page load, a glyph
-// prewarm scan, and three plane renders. Optional background work; skip it
-// rather than risk starving the turn that is already in flight.
-constexpr uint32_t PAGE_PRERENDER_MIN_FREE = 64U * 1024U;
-constexpr uint32_t PAGE_PRERENDER_MIN_MAX_ALLOC = 32U * 1024U;
 constexpr uint32_t OPTIONAL_EPUB_PREFETCH_AFTER_SD_FONT_RELEASE_MIN_FREE = 88U * 1024U;
 // Initial C3 guard for switching to a different dictionary .cpfont. Both total
 // free heap and contiguous maxAlloc matter because font metadata and prewarm
@@ -118,6 +113,15 @@ inline bool hasHeap(const HeapSnapshot heap, const uint32_t minFree, const uint3
 // leaves the general 32 KB background-build threshold a few bytes short.
 inline bool hasHeapForEpubTextLayoutStart(const HeapSnapshot heap) {
   return heap.freeHeap >= EPUB_TEXT_LAYOUT_MIN_FREE;
+}
+
+// The button drawer paints one fixed paragraph, without a chapter parser,
+// images or tables. Keep 24 KiB contiguous for font/UI scratch even on a
+// fragmented C3. A warmed sample may borrow 4 KiB until its single BW pass ends.
+inline bool hasHeapForReaderSample(const HeapSnapshot heap, const bool warmed = false) {
+  constexpr uint32_t sampleBlock = 24U * 1024U;
+  constexpr uint32_t glyphAllowance = 4U * 1024U;
+  return hasHeap(heap, EPUB_TEXT_LAYOUT_MIN_FREE - (warmed ? glyphAllowance : 0U), sampleBlock);
 }
 
 inline bool hasHeapForDictionarySdFont(const HeapSnapshot heap) {

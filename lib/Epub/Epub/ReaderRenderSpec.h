@@ -32,6 +32,7 @@ struct ReaderRenderSpec {
   uint8_t wordSpacing = 0;
   int8_t characterSpacing = 0;  // -5..+5, each step a half pixel between adjacent non-space glyphs
   bool ruled = false;
+  bool autoFitLineSpacing = false;
   PublisherFonts publisherFonts = PublisherFonts::Off;
   uint32_t publisherFontSignature = 0;
   EpubRenderMode renderMode = EpubRenderMode::CrossInkDefault;
@@ -40,6 +41,8 @@ struct ReaderRenderSpec {
   // hashing it too would be redundant, not more correct.
   FontSizeLadder fontSizeLadder;
 };
+
+inline constexpr uint32_t EPUB_AUTO_FIT_LAYOUT_IDENTITY = 0x41554C33u;
 
 inline uint32_t readerRenderSpecSignature(const ReaderRenderSpec& spec) {
   uint32_t signature = 2166136261U;
@@ -63,6 +66,7 @@ inline uint32_t readerRenderSpecSignature(const ReaderRenderSpec& spec) {
   mix(spec.wordSpacing);
   mix(static_cast<uint8_t>(spec.characterSpacing));
   mix(static_cast<uint8_t>(spec.renderMode));
+  if (spec.autoFitLineSpacing) mix(EPUB_AUTO_FIT_LAYOUT_IDENTITY);
   if (spec.ruled) mix(0x52554C34u);  // Preserve existing signatures for unruled books.
   if (spec.publisherFonts != PublisherFonts::Off) {
     mix(static_cast<uint8_t>(spec.publisherFonts));

@@ -6,4 +6,5 @@ class FontCacheManager {
   void beginSdLayoutKerning(int) {}
   void releaseSdLayoutKerning() {}
   void releaseSdFontCaches() {}
+  void releaseSdFontCachesKeepingAdvances(int) {}
 };

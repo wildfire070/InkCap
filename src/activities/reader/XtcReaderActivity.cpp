@@ -45,7 +45,6 @@
 namespace {
 constexpr unsigned long MIN_READING_STATS_PAGE_MS = 2000UL;
 constexpr uint16_t MIN_TIME_LEFT_PACE_SAMPLE_COUNT = 3;
-constexpr unsigned long LONG_PRESS_MENU_MS = 600UL;
 
 std::string confirmationHeading(const StrId actionLabelId) {
   return std::string(tr(STR_CONFIRM)) + ": " + std::string(I18N.get(actionLabelId));
@@ -141,7 +140,6 @@ void XtcReaderActivity::onEnter() {
   loadProgress();
 
   stats = BookReadingStats::load(xtc->getCachePath());
-  globalStats = GlobalReadingStats::load();
   bookStatsEnabled = BookStatsTracking::isBookEnabled(xtc->getCachePath());
   statsTrackingActive = SETTINGS.shouldTrackReadingStats() && bookStatsEnabled;
   paceDirty = false;
@@ -154,18 +152,22 @@ void XtcReaderActivity::onEnter() {
   // Save current XTC as last opened book and add to recent books
   APP_STATE.openEpubPath = xtc->getPath();
   APP_STATE.saveToFile();
-  if (!skipRecentBookUpdateOnEntry) {
-    RECENT_BOOKS.addOrUpdateBook(xtc->getPath(), xtc->getTitle(), xtc->getAuthor(), xtc->getThumbBmpPath());
-  }
-  showOpeningFeedback();
-  SleepCoverAssets::prepareXtc(*xtc);
-
   showOpeningFeedback();
   // Trigger first update
   requestUpdate();
 }
 
+void XtcReaderActivity::finishOpeningWork() {
+  if (!openingWorkPending || !xtc) return;
+  openingWorkPending = false;
+  if (!skipRecentBookUpdateOnEntry) {
+    RECENT_BOOKS.addOrUpdateBook(xtc->getPath(), xtc->getTitle(), xtc->getAuthor(), xtc->getThumbBmpPath());
+  }
+  SleepCoverAssets::prepareXtc(*xtc);
+}
+
 void XtcReaderActivity::onExit() {
+  readerButtonShortcuts.cancelDoublePresses();
   mappedInput.setReaderTouchscreenOverride(false);
   Activity::onExit();
 
@@ -178,6 +180,7 @@ void XtcReaderActivity::onExit() {
   if (!flushQueuedProgress()) {
     LOG_ERR("XTR", "Failed to flush debounced reader progress on exit");
   }
+  finishOpeningWork();
   pluginEvents.exit(getCurrentBookPath(), getScreenshotInfo().progressPercent);
 
   ReaderBootGuard::clear();  // a clean exit: the next boot may resume this book
@@ -231,12 +234,17 @@ void XtcReaderActivity::openReaderMenu() {
 }
 
 void XtcReaderActivity::loop() {
+  if (openingWorkPending && !mappedInput.hasPendingActivity()) {
+    RenderLock lock(*this, RenderLock::Mode::Try);
+    if (lock.ownsLock() && firstPageShown) finishOpeningWork();
+  }
   if (mappedInput.hasPendingActivity() || RenderLock::peek()) statsSaveDelay.defer(millis());
   pluginEvents.pollWhenIdle(getCurrentBookPath());
   if (!xtc) {
     return;
   }
   syncStatsTrackingState();
+  if (quickActionsPopup.isActive()) readerButtonShortcuts.cancelDoublePresses();
   if (quickActionsPopup.handleInput(mappedInput, [this] { requestUpdate(); })) return;
 
   bool shortcutPageTurn = shortcutPageTurnPending;
@@ -284,10 +292,13 @@ void XtcReaderActivity::loop() {
   EndOfBookOptions::Action endOfBookAction = EndOfBookOptions::Action::None;
   std::string openPath;
   bool endOfBookNeedsUpdate = false;
+  bool endOfBookMenuOpen = false;
   {
     RenderLock lock(*this);
     if (currentPage >= xtc->getPageCount() && endOfBookOptions && endOfBookOptions->menuActive()) {
-      endOfBookAction = endOfBookOptions->handleMenuInput(mappedInput, &openPath);
+      endOfBookMenuOpen = true;
+      endOfBookAction = endOfBookOptions->handleMenuInput(
+          mappedInput, mappedInput.wasReleased(MappedInputManager::Button::Confirm), &openPath);
       if (endOfBookAction == EndOfBookOptions::Action::LastPage) {
         const uint32_t pageCount = xtc->getPageCount();
         currentPage = pageCount > 0 ? pageCount - 1 : 0;
@@ -313,6 +324,10 @@ void XtcReaderActivity::loop() {
     case EndOfBookOptions::Action::None:
       break;
   }
+  if (endOfBookMenuOpen && (mappedInput.isPhysicalPressed(MappedInputManager::Button::Power) ||
+                            mappedInput.wasReleased(MappedInputManager::Button::Power))) {
+    return;
+  }
 
   if (longPressMenuHandled) {
     if (mappedInput.wasReleased(MappedInputManager::Button::Confirm) ||
@@ -325,14 +340,16 @@ void XtcReaderActivity::loop() {
   const auto longPressMenuAction =
       static_cast<CrossPointSettings::LONG_PRESS_MENU_ACTION>(SETTINGS.longPressMenuAction);
   if (longPressMenuAction == CrossPointSettings::LONG_MENU_QUICK_LOCK &&
-      mappedInput.isPressed(MappedInputManager::Button::Confirm) && mappedInput.getHeldTime() >= LONG_PRESS_MENU_MS) {
+      mappedInput.isPressed(MappedInputManager::Button::Confirm) &&
+      mappedInput.getHeldTime() >= SETTINGS.getReaderButtonLongPressDuration()) {
     longPressMenuHandled = true;
     mappedInput.suppressNextConfirmRelease();
     handleGlobalPowerButtonAction(CrossPointSettings::SHORT_PWRBTN::QUICK_LOCK, QuickLockTrigger::LongMenu);
     return;
   }
   if (longPressMenuAction == CrossPointSettings::LONG_MENU_QUICK_LOCK &&
-      mappedInput.wasReleased(MappedInputManager::Button::Confirm) && mappedInput.getHeldTime() >= LONG_PRESS_MENU_MS) {
+      mappedInput.wasReleased(MappedInputManager::Button::Confirm) &&
+      mappedInput.getHeldTime() >= SETTINGS.getReaderButtonLongPressDuration()) {
     mappedInput.suppressNextConfirmRelease();
     handleGlobalPowerButtonAction(CrossPointSettings::SHORT_PWRBTN::QUICK_LOCK, QuickLockTrigger::LongMenu);
     return;
@@ -341,7 +358,7 @@ void XtcReaderActivity::loop() {
   if ((longPressMenuAction == CrossPointSettings::LONG_MENU_LIBRARY ||
        ReaderUtils::isNavigationLongPressAction(longPressMenuAction) ||
        longPressMenuAction == CrossPointSettings::LONG_MENU_SELECT_CHAPTER) &&
-      mappedInput.getHeldTime() >= LONG_PRESS_MENU_MS &&
+      mappedInput.getHeldTime() >= SETTINGS.getReaderButtonLongPressDuration() &&
       (mappedInput.isPressed(MappedInputManager::Button::Confirm) ||
        mappedInput.wasReleased(MappedInputManager::Button::Confirm))) {
     longPressMenuHandled = mappedInput.isPressed(MappedInputManager::Button::Confirm);
@@ -367,7 +384,7 @@ void XtcReaderActivity::loop() {
   }
 
   if (!longPressBackHandled && mappedInput.isPressed(MappedInputManager::Button::Back) &&
-      mappedInput.getHeldTime() >= ReaderUtils::GO_HOME_MS) {
+      mappedInput.getHeldTime() >= SETTINGS.getReaderBackLongPressDuration()) {
     longPressBackHandled = true;
     mappedInput.suppressNextBackRelease();
     executeLongPressBackAction();
@@ -376,7 +393,7 @@ void XtcReaderActivity::loop() {
 
   // Short press BACK goes directly to home
   if (!touch.prev && !touch.next && mappedInput.wasReleased(MappedInputManager::Button::Back) &&
-      mappedInput.getHeldTime() < ReaderUtils::GO_HOME_MS) {
+      mappedInput.getHeldTime() < SETTINGS.getReaderBackLongPressDuration()) {
     onGoHome();
     return;
   }
@@ -459,12 +476,12 @@ void XtcReaderActivity::loop() {
     longPowerPageTurnHandled = false;
     return;
   }
-  if (powerReleased && mappedInput.getHeldTime() < SETTINGS.getPowerButtonLongPressDuration() &&
+  if (powerReleased && mappedInput.getPowerHeldTime() < SETTINGS.getPowerButtonLongPressDuration() &&
       executeReaderShortcutAction(static_cast<CrossPointSettings::SHORT_PWRBTN>(SETTINGS.shortPwrBtn))) {
     return;
   }
   if (!longPowerPageTurnHandled && mappedInput.isPressed(MappedInputManager::Button::Power) &&
-      mappedInput.getHeldTime() >= SETTINGS.getPowerButtonLongPressDuration() &&
+      mappedInput.getPowerHeldTime() >= SETTINGS.getPowerButtonLongPressDuration() &&
       executeReaderShortcutAction(static_cast<CrossPointSettings::SHORT_PWRBTN>(SETTINGS.longPwrBtn))) {
     // Reader long-press actions execute while Power is still held. Consume its
     // later release so the app-wide shortcut dispatcher cannot run it again.
@@ -474,13 +491,13 @@ void XtcReaderActivity::loop() {
   }
 
   const bool shortPowerTurn = SETTINGS.shortPwrBtn == CrossPointSettings::SHORT_PWRBTN::PAGE_TURN && powerReleased &&
-                              mappedInput.getHeldTime() < SETTINGS.getPowerButtonLongPressDuration();
+                              mappedInput.getPowerHeldTime() < SETTINGS.getPowerButtonLongPressDuration();
   const bool longPowerTurn = SETTINGS.longPwrBtn == CrossPointSettings::SHORT_PWRBTN::PAGE_TURN && powerReleased &&
-                             mappedInput.getHeldTime() >= SETTINGS.getPowerButtonLongPressDuration();
+                             mappedInput.getPowerHeldTime() >= SETTINGS.getPowerButtonLongPressDuration();
   const bool timedLongPowerTurn = SETTINGS.longPwrBtn == CrossPointSettings::SHORT_PWRBTN::PAGE_TURN &&
                                   !longPowerPageTurnHandled &&
                                   mappedInput.isPressed(MappedInputManager::Button::Power) &&
-                                  mappedInput.getHeldTime() >= SETTINGS.getPowerButtonLongPressDuration();
+                                  mappedInput.getPowerHeldTime() >= SETTINGS.getPowerButtonLongPressDuration();
   if (timedLongPowerTurn) {
     longPowerPageTurnHandled = true;
   }
@@ -696,7 +713,8 @@ bool XtcReaderActivity::handleQuickLockUnlock(const QuickLockTrigger trigger) {
       return true;
     }
     if (SETTINGS.longPressMenuAction == CrossPointSettings::LONG_MENU_QUICK_LOCK &&
-        mappedInput.isPressed(MappedInputManager::Button::Confirm) && mappedInput.getHeldTime() >= LONG_PRESS_MENU_MS) {
+        mappedInput.isPressed(MappedInputManager::Button::Confirm) &&
+        mappedInput.getHeldTime() >= SETTINGS.getReaderButtonLongPressDuration()) {
       longPressMenuHandled = true;
       mappedInput.suppressNextConfirmRelease();
       handleGlobalPowerButtonAction(CrossPointSettings::SHORT_PWRBTN::QUICK_LOCK, QuickLockTrigger::LongMenu);
@@ -715,7 +733,7 @@ bool XtcReaderActivity::handleQuickLockUnlock(const QuickLockTrigger trigger) {
     }
     if (SETTINGS.longPressBackAction == CrossPointSettings::LONG_MENU_QUICK_LOCK &&
         mappedInput.isPressed(MappedInputManager::Button::Back) &&
-        mappedInput.getHeldTime() >= ReaderUtils::GO_HOME_MS) {
+        mappedInput.getHeldTime() >= SETTINGS.getReaderBackLongPressDuration()) {
       longPressBackHandled = true;
       mappedInput.suppressNextBackRelease();
       handleGlobalPowerButtonAction(CrossPointSettings::SHORT_PWRBTN::QUICK_LOCK, QuickLockTrigger::LongBack);
@@ -791,7 +809,7 @@ void XtcReaderActivity::checkpointReadingStatsWhenIdle() {
     return;
   }
   if (xtc && readingSessionJournal.revision() != statsCheckpointRevision &&
-      saveReadingSessionCheckpoint(stats, globalStats, sessionReadingSeconds, &readingSessionDates,
+      saveReadingSessionCheckpoint(stats, globalStats.get(), sessionReadingSeconds, &readingSessionDates,
                                    xtc->getCachePath())) {
     statsCheckpointRevision = readingSessionJournal.revision();
   }
@@ -808,7 +826,7 @@ void XtcReaderActivity::flushDeferredReadingStats(const bool allowCheckpoint) {
     LOG_ERR("SessionStats", "Reading session checkpoint deferred");
   }
   if (allowCheckpoint && xtc && readingSessionJournal.revision() != statsCheckpointRevision &&
-      saveReadingSessionCheckpoint(stats, globalStats, sessionReadingSeconds, &readingSessionDates,
+      saveReadingSessionCheckpoint(stats, globalStats.get(), sessionReadingSeconds, &readingSessionDates,
                                    xtc->getCachePath())) {
     statsCheckpointRevision = readingSessionJournal.revision();
   }
@@ -827,7 +845,7 @@ void XtcReaderActivity::recordForwardPageTurn(const uint32_t seconds, const bool
   }
   if (statsTrackingActive) {
     stats.totalPagesTurned++;
-    globalStats.totalPagesTurned++;
+    globalStats.get().totalPagesTurned++;
   }
 }
 
@@ -884,7 +902,7 @@ void XtcReaderActivity::commitReadingStats() {
   if (statsTrackingActive) {
     recordCurrentPageReadingTime("session_commit");
     readingSessionJournal.flush();
-    commitReadingSession(stats, globalStats, sessionReadingSeconds, &readingSessionDates);
+    commitReadingSession(stats, globalStats.get(), sessionReadingSeconds, &readingSessionDates);
   }
   sessionReadingSeconds = 0;
   readingSessionDates.reset();
@@ -893,7 +911,7 @@ void XtcReaderActivity::commitReadingStats() {
     pendingSync.mark(xtc->getPath(), SyncPending::STATS_BIT);
     paceDirty = false;
     if (statsTrackingActive || pendingStatsCommit) {
-      if (globalStats.save()) pendingStatsCommit = false;
+      if (globalStats.get().save()) pendingStatsCommit = false;
     }
   }
 }
@@ -908,7 +926,7 @@ void XtcReaderActivity::finalizeReadingStatsOnExit() {
 void XtcReaderActivity::applyBookStatsEditsFromDisk() {
   if (!xtc) return;
   importBookStatsEdits(stats, BookReadingStats::load(xtc->getCachePath()));
-  globalStats.completedBooks = GlobalReadingStats::load().completedBooks;
+  globalStats.get().completedBooks = GlobalReadingStats::load().completedBooks;
 }
 
 void XtcReaderActivity::resetCurrentBookStatsAfterDelete() {
@@ -932,11 +950,11 @@ void XtcReaderActivity::setBookCompleted(const bool isCompleted) {
   if (saved) pendingSync.mark(xtc->getPath(), SyncPending::STATS_BIT);
   if (saved && statsTrackingActive) {
     if (isCompleted) {
-      globalStats.completedBooks++;
-    } else if (globalStats.completedBooks > 0) {
-      globalStats.completedBooks--;
+      globalStats.get().completedBooks++;
+    } else if (globalStats.get().completedBooks > 0) {
+      globalStats.get().completedBooks--;
     }
-    globalStats.save();
+    globalStats.get().save();
   }
 }
 
@@ -980,13 +998,13 @@ std::unique_ptr<Activity> XtcReaderActivity::createFrontlightReadingStatsActivit
   }
 
   const bool hasSyncedStats = GlobalReadingStats::hasSyncedStats();
-  auto statsActivity =
-      hasSyncedStats
-          ? makeUniqueNoThrow<BookStatsActivity>(renderer, mappedInput, xtc->getTitle(), xtc->getCachePath(),
-                                                 displayStats, getCurrentBookProgressPercent(), false, 0, globalStats,
-                                                 GlobalReadingStats::loadAggregated(globalStats))
-          : makeUniqueNoThrow<BookStatsActivity>(renderer, mappedInput, xtc->getTitle(), xtc->getCachePath(),
-                                                 displayStats, getCurrentBookProgressPercent(), false, 0, globalStats);
+  auto statsActivity = hasSyncedStats ? makeUniqueNoThrow<BookStatsActivity>(
+                                            renderer, mappedInput, xtc->getTitle(), xtc->getCachePath(), displayStats,
+                                            getCurrentBookProgressPercent(), false, 0, globalStats.get(),
+                                            GlobalReadingStats::loadAggregated(globalStats.get()))
+                                      : makeUniqueNoThrow<BookStatsActivity>(
+                                            renderer, mappedInput, xtc->getTitle(), xtc->getCachePath(), displayStats,
+                                            getCurrentBookProgressPercent(), false, 0, globalStats.get());
   if (statsActivity) statsActivity->setSyncBookPath(xtc->getPath());
   return statsActivity;
 }
@@ -995,7 +1013,7 @@ void XtcReaderActivity::onFrontlightPanelClosed() {
   // Keep live counters: the drawer stats screen may have saved a preview that
   // already includes the pending session.
   if (xtc) importBookStatsEdits(stats, BookReadingStats::load(xtc->getCachePath()));
-  refreshGlobalStatsAfterOverlay(globalStats, globalStatsResetRevisionAtPanelOpen);
+  refreshGlobalStatsAfterOverlay(globalStats.get(), globalStatsResetRevisionAtPanelOpen);
   resumeReadingStatsTimer("frontlight_panel_return");
   requestUpdate();
 }
@@ -1392,6 +1410,7 @@ void XtcReaderActivity::render(RenderLock&&) {
       endOfBookMenuActive.store(endOfBookOptions->menuActive(), std::memory_order_relaxed);
       mappedInput.setMenuMode(endOfBookOptions->menuActive());
       endOfBookOptions->render(renderer, mappedInput);
+      firstPageShown = true;
     }
     openingFeedback.finish();
     renderer.displayBuffer();
@@ -1399,6 +1418,7 @@ void XtcReaderActivity::render(RenderLock&&) {
   }
 
   renderPage(pageToRender);
+  firstPageShown = true;
   openingFeedback.finish();
   pageShownAtMs = millis();
   startDailyReadingInterval();
@@ -1817,7 +1837,7 @@ bool XtcReaderActivity::checkpointReadingStatsBeforeRestart() {
   recordCurrentPageReadingTime("restart_checkpoint");
   bool saved = readingSessionJournal.checkpoint();
   if (xtc && (statsTrackingActive || pendingStatsCommit) &&
-      !saveReadingSessionCheckpoint(stats, globalStats, sessionReadingSeconds, &readingSessionDates,
+      !saveReadingSessionCheckpoint(stats, globalStats.get(), sessionReadingSeconds, &readingSessionDates,
                                     xtc->getCachePath())) {
     saved = false;
   }
@@ -1833,5 +1853,6 @@ bool XtcReaderActivity::saveProgressBeforeRestart() {
     LOG_ERR("READER", "Failed to save progress before restart");
     saved = false;
   }
+  finishOpeningWork();
   return saved;
 }

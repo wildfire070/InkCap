@@ -26,6 +26,7 @@ prefix = r'''
 
 #include "BookmarkStore.h"
 namespace fui = freeink::ui;
+fui::ListProps makeUiListProps() { return fui::ListProps{}; }
 static bool denyAllocations = false;
 void* operator new(std::size_t n) {
   if (denyAllocations) throw std::bad_alloc();

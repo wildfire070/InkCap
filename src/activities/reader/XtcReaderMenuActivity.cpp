@@ -71,7 +71,7 @@ void XtcReaderMenuActivity::onEnter() {
   Activity::onEnter();
   {
     RenderLock lock(*this);
-    filenameFontSystem.ensureLoaded(renderer);
+    filenameFontSystem.refreshIfLoaded(renderer);
   }
   mappedInput.setReaderTouchscreenOverride(true);
   selectedIndex = 0;
@@ -178,7 +178,7 @@ void XtcReaderMenuActivity::buildListScreen(UiApp::ScreenType& screen) {
                   static_cast<int16_t>(UITheme::getButtonHintsReserve(renderer) + metrics.verticalSpacing * 2), 0});
 
   refreshListItems();
-  fui::ListProps props;
+  auto props = makeUiListProps();
   props.items = listItems.data();
   props.count = static_cast<uint16_t>(items.size());
   props.selectedIndex = selectedIndex;

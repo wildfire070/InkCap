@@ -30,7 +30,7 @@ void EpubReaderBookmarkListActivity::onEnter() {
   Activity::onEnter();
   {
     RenderLock lock(*this);
-    filenameFontSystem.ensureLoaded(renderer);
+    filenameFontSystem.refreshIfLoaded(renderer);
   }
   selectedIndex = 0;
   topIndex = 0;
@@ -205,7 +205,7 @@ void EpubReaderBookmarkListActivity::buildListScreen(UiApp::ScreenType& screen) 
     return;
   }
   FilenameUiFontScope fonts(uiTarget, renderer);
-  fui::ListProps props;
+  auto props = makeUiListProps();
   props.rowProvider = &EpubReaderBookmarkListActivity::provideRow;
   props.rowProviderCtx = this;
   props.count = static_cast<uint16_t>(bookmarks.size());

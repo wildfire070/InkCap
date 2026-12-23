@@ -7,6 +7,7 @@
 #include <Memory.h>
 
 #include "BackgroundBuildMemoryGuard.h"
+#include "EpubRelayoutPreviewBudget.h"
 #if CROSSINK_SCALABLE_FONTS
 #include <FontCacheManager.h>
 
@@ -48,6 +49,7 @@
 #include "components/OptionPopup.h"
 #include "sync/KeptPosition.h"
 #include "sync/SyncPending.h"
+#include "util/ReaderBookProgress.h"
 #if CROSSINK_APP_CAP_TOUCH
 #include "activities/reader/ReaderPinchGesture.h"
 #endif
@@ -60,6 +62,8 @@ struct ToastRect {
 };
 
 struct SleepSyncBook;
+
+struct EpubReflowCheckpoint;
 
 class EpubReaderActivity final : public Activity {
   SleepSyncBook* sleepSyncBook = nullptr;
@@ -90,6 +94,20 @@ class EpubReaderActivity final : public Activity {
 
  private:
   ReaderUtils::DeferredGrayscalePlanes deferredGrayscalePlanes;
+#if (FREEINK_DEVICE_X4PRO || FREEINK_DEVICE_X4CLASSIC || FREEINK_DEVICE_EEGO_A4) && !defined(SIMULATOR)
+  struct PrerenderKey {
+    int spine, page, pageCount, fontId, top, left;
+    uint32_t layout;
+    uint8_t orientation, darkness;
+    bool operator==(const PrerenderKey&) const = default;
+  };
+  PrerenderKey prerenderKey(int page, int fontId, int top, int left) const;
+  void prerenderAdjacentPage(int target, int fontId, int top, int left);
+  HeapByteBuffer prerenderBw;
+  size_t prerenderBwBytes = 0;
+  std::optional<PrerenderKey> preparedTextPage;
+  int8_t prerenderTurnDirection = 0;
+#endif
   // The on-disk settings record also carries the dictionary family. Keeping it
   // out of the long-lived reader object matters on the C3: this activity is
   // allocated immediately before an EPUB section needs its largest block.
@@ -128,6 +146,7 @@ class EpubReaderActivity final : public Activity {
   std::string pendingAnchor;
   std::string pendingFootnotePreviewAnchor;
   bool activeFootnotePreview = false;
+  bool contentsLinkPreview = false;
   int pagesUntilFullRefresh = 0;
   // A Sync Progress return can leave non-reader UI on the panel. This is a
   // one-shot clean base for its first image page; normal image-page cleanup
@@ -137,6 +156,7 @@ class EpubReaderActivity final : public Activity {
   bool recentBookUpdatePending = false;
   std::atomic<bool> firstOpenPagePresented{false};
   void flushFirstOpenRecents();
+  bool removeRecentBookEntry();
   int cachedSpineIndex = 0;
   int cachedChapterPageNumber = 0;
   int cachedTocIndex = -1;  // resolved against the old layout before a settings-driven reset
@@ -163,7 +183,89 @@ class EpubReaderActivity final : public Activity {
     bool siblingEstimateUsed = false;
     bool valid = false;
   } chapterGroupEstimate;
+  // Temporary relayout window. Only the canonical section can publish progress,
+  // stats, sync positions, or chapter counts.
+  struct SectionAnchor {
+    int page = -1;
+    int toc = -1;
+    std::optional<uint32_t> offset;
+    uint16_t startParagraph = 0;
+    Section::ParagraphPosition paragraph{UINT16_MAX, 0, 0};
+  };
+  SectionAnchor readSectionAnchor() const;
+  // Own the displayed values, never the renderer's temporary string pointers.
+  struct DisplayedProgress {
+    int spine = -1;
+    int page = -1;
+    int total = 0;
+    int chapterPage = 0;
+    int chapterTotal = 0;
+    float bookPercent = 0;
+    ReaderTimeLeftLabels timeLeft;
+  };
+  mutable DisplayedProgress displayedProgress;
+  struct RelayoutWindow {
+    int statusPageOrigin = 0;
+    char clock[16]{};
+    bool alternateCache = false;
+    std::unique_ptr<Section> preview;
+    std::unique_ptr<Section> exact;
+    ReaderRenderSpec spec;
+    uint32_t visibleOffset = 0;
+    uint32_t paintedOffset = 0;
+    int paintedPage = -1;
+    int checkpointedPage = -1;
+    bool restoredOverCache = false;
+    std::unique_ptr<Section> coveredSection;
+    float percent = 0;
+    uint32_t lastInteractionAt = 0;
+    bool presented = false;
+    bool readerMenuPaused = false;
+    int edgeDirection = 0;
+    int lastCheckedPageCount = -1;
+    int last = 0;
+    int pendingPage = -1;
+  };
+  std::unique_ptr<RelayoutWindow> relayoutWindow;
+  bool hasReflowCheckpoint = false;
+  std::atomic<bool> relayoutWindowActive{false};
+  uint16_t relayoutWindowParagraph = 0;
+  int pendingStatusPageDelta = 0;
+  bool lastRelayoutEmbeddedStyle = false;
+  enum class RelayoutWindowExit : uint8_t { None, NextPage, PreviousPage };
+  RelayoutWindowExit relayoutWindowExit = RelayoutWindowExit::None;
+  bool relayoutWindowExitPendingPaint = false;
+  // Only the drawer's render task advances this private parser. A normal
+  // reader render can take ownership after checking the committed layout.
+  struct DrawerLayout {
+    SectionAnchor anchor;
+    ReaderRenderSpec spec;
+    std::unique_ptr<RelayoutWindow> window;
+    std::optional<EpubRelayoutPreviewBudget> budget;
+    bool ready = false;
+    ~DrawerLayout();
+  };
+  std::unique_ptr<DrawerLayout> drawerLayout;
+  bool stageDrawerLayout(int fontId);
+  bool advanceDrawerLayout();
+  enum class PreviewStep { More, Ready, Failed };
+  PreviewStep buildPreview(RelayoutWindow& window, uint16_t paragraph, uint32_t startOffset,
+                           EpubRelayoutPreviewBudget& budget, bool idle, const EpubReflowCheckpoint* restore = nullptr);
+  bool tryRelayoutWindow(const ReaderRenderSpec& spec, bool coveredResume = false);
+  bool renderRelayoutWindow();
+  void pauseRelayoutForReaderMenu();
+  bool finishRelayoutReaderMenu(bool invalidateLayout, bool needsExactPosition, bool jumping = false);
+  bool advanceRelayoutPreview();
+  void selectRelayoutPreviewPage(int target);
+  void loopRelayoutWindow();
+  bool finishIdleRelayoutWindow(uint32_t now);
+  void turnRelayoutWindow(bool forward);
+  bool advanceExactRelayout();
+  void discardRelayoutWindow(bool useExact);
+  bool resolveRelayoutWindowForSave();
+
   bool pendingRelayoutReposition = false;
+  bool retainRelayoutFontMetrics = false;
   bool pendingSavedPositionResume = false;
   uint16_t cachedPageParagraphIndex = UINT16_MAX;
   uint16_t cachedPageParagraphOffset = 0;
@@ -181,6 +283,8 @@ class EpubReaderActivity final : public Activity {
   // once the first page is on screen. Allocated only when one is found.
   std::unique_ptr<KeptPosition::Offer> keptOffer;
   bool keptOfferShown = false;
+  bool openLookupPending = true;
+  bool spineWarmupPending = true;
   bool offerKeptPosition();
   void applyKeptPosition(const KeptPosition::Offer& offer);
   unsigned long pageShownAtMs = 0UL;
@@ -198,28 +302,6 @@ class EpubReaderActivity final : public Activity {
   int idlePrewarmPage = -1;
   int idlePrewarmFontId = 0;
 
-  // The page a turn is most likely to land on, rendered into PSRAM while the
-  // panel runs the current turn's waveform. Trusted only by the render that
-  // directly follows a page turn, so anything else that repaints the page
-  // (menus, clippings, settings) drops it.
-  struct PagePrerender {
-    HeapByteBuffer bw;
-    size_t planeBytes = 0;
-    bool valid = false;
-    int page = -1;
-    uint16_t pageCount = 0;  // highlights saved without text offsets match on the chapter's page count
-  };
-  PagePrerender pagePrerender;
-  // Boards whose panel driver can leave the turn's waveform time free; false
-  // folds the prerender code out of the build.
-  static constexpr bool PRERENDER_BUILT = FREEINK_DEVICE_EEGO_A4 || FREEINK_DEVICE_X4PRO || FREEINK_DEVICE_X4CLASSIC;
-  // Direction (+1 or -1) of the page turn that the next render follows; 0 for
-  // any other repaint, such as a jump. A turn into another chapter reloads the
-  // chapter, so only a turn inside the chapter can use the prerendered page.
-  int8_t pendingTurnDirection = 0;
-  bool ensurePrerenderBuffer(size_t planeBytes);
-  void prerenderAdjacentPage(int fontId, int marginLeft, int marginTop, int marginRight, int marginBottom,
-                             int direction, uint8_t* lsb, uint8_t* msb);
   bool paceSampleWarmupPending = true;
   uint32_t sessionStartPaceMillis = 0;
   uint16_t sessionStartPaceSampleCount = 0;
@@ -255,6 +337,7 @@ class EpubReaderActivity final : public Activity {
   ReadingSessionJournal::Session readingSessionJournal;
   int16_t renderedProgressPermille = ReadingSessionJournal::UNKNOWN_PROGRESS;
   uint32_t statsCheckpointRevision = 0;
+  void startDisplayedPageInterval(float percent);
   void startDailyReadingInterval();
   uint16_t lastAutoPageTurnIntervalSeconds = 0;
   bool bookHasCustomReaderSettings = false;
@@ -265,7 +348,7 @@ class EpubReaderActivity final : public Activity {
   bool bookReaderSettingsSuspendedForGlobalEdit = false;
   ReaderSettingsSnapshot suspendedBookReaderSettings;
   BookReadingStats stats;
-  GlobalReadingStats globalStats;
+  ReaderGlobalStats globalStats;
   bool bookStatsEnabled = true;
   bool statsTrackingActive = true;
   bool paceDirty = false;
@@ -408,10 +491,18 @@ class EpubReaderActivity final : public Activity {
 
   // Footnote support
   std::vector<FootnoteEntry> currentPageFootnotes;
+  struct NavigationDocumentProbe {
+    int spineIndex = -1;
+    bool isContents = false;
+  };
+  std::array<NavigationDocumentProbe, 4> navigationDocumentProbes{};
 #if CROSSINK_APP_CAP_TOUCH
   ReaderPinchGesture pinchFontGesture;
   std::atomic<int> topStatusBarTapHeight{0};
   std::atomic<int> bottomStatusBarTapHeight{0};
+  portMUX_TYPE footnoteBackTargetMux = portMUX_INITIALIZER_UNLOCKED;
+  Rect footnoteBackTarget;
+  int footnoteBackTargetDepth = 0;
   FootnoteLinkTargets currentPageFootnoteTouchTargets{};
   uint16_t footnoteTouchFrame = 0;
   struct DeferredFootnoteTap {
@@ -453,7 +544,14 @@ class EpubReaderActivity final : public Activity {
   bool nextChapterBuildAttempted = false;
   bool nextChapterBuildReplacesLayout = false;
   std::atomic<unsigned long> lastIdleIndexMs{0};
-  enum class IdleChapterWork : uint8_t { None, BuildAhead, ContinueIndexing, PrepareNextChapter, RefreshCount };
+  enum class IdleChapterWork : uint8_t {
+    None,
+    BuildAhead,
+    ContinueIndexing,
+    PrepareNextChapter,
+    RefreshCount,
+    Relayout
+  };
   std::atomic<IdleChapterWork> idleChapterWork{IdleChapterWork::None};
   void requestIdleChapterWork(IdleChapterWork work);
   bool backgroundBuildPausedForLowMemory = false;
@@ -548,12 +646,16 @@ class EpubReaderActivity final : public Activity {
   void refreshChapterCountStatusBars();
   int lastPresentedSpine = -1;
   int lastPresentedPage = -1;
+  uint16_t lastPresentedFittedSpacing = 0;
   bool presentedPageUsesGrayscale = false;
   bool chapterCountRefreshPending = false;
   void renderIdle() override;
   void refreshChapterGroupEstimate(uint16_t viewportWidth, uint16_t viewportHeight);
   bool resolveChapterGroupPageProgress(int& currentPage, int& pageCount, float& chapterProgress,
                                        bool& pageCountEstimated) const;
+  bool isNavigationLink(const std::string& href);
+  std::optional<bool> probeNavigationDocument(int spineIndex);
+  int resolvePageLinkSpine(const std::string& href) const;
   bool isTocChapterDestination(int targetSpineIndex, const std::string& anchor) const;
   std::string footnotePreviewCacheSuffix(EpubRenderMode renderMode, const std::string& anchor) const;
   void clearFootnotePreviewState();
@@ -566,7 +668,7 @@ class EpubReaderActivity final : public Activity {
   // the next page has no image needing decode, matching ImageBlock::prefetchDecode()'s own
   // no-op conditions (already cached, failed this session, not fully on screen).
   void silentPrefetchNextPageImageIfNeeded(int marginLeft, int marginTop);
-  void advanceNextChapterBuild();
+  bool advanceNextChapterBuild();
   void suspendNextChapterBuild();
   void cancelSilentPrefetchForInput();
   bool restoreCurrentPageBufferAfterSilentIndex();
@@ -601,12 +703,13 @@ class EpubReaderActivity final : public Activity {
   // (used after a settings change re-paginates a chapter). Returns true if currentPage moved.
   bool isRelayoutCatchUpComplete() const;
   bool isRelayoutCatchUpComplete(const Section& candidate) const;
-  bool applyDeferredReposition(bool resumeUsingMatchingCache);
+  bool applyDeferredReposition(bool resumeUsingMatchingCache, std::optional<uint16_t> alignedPage = std::nullopt);
   // Saves are suppressed while a footnote preview is on screen so the preview's own
   // position cannot overwrite the reader's. Set allowDuringFootnotePreview for the
   // deliberate on-exit save of the pre-footnote origin, which is the position the
   // suppression exists to protect.
-  bool saveProgress(int spineIndex, int currentPage, int pageCount, bool allowDuringFootnotePreview = false);
+  bool saveProgress(int spineIndex, int currentPage, int pageCount, bool allowDuringFootnotePreview = false,
+                    std::optional<uint32_t> visibleTextOffset = std::nullopt);
   bool queueProgressSave(int spineIndex, int currentPage, int pageCount, bool forceSave = false);
   // Caller holds RenderLock, including the render-task low-memory path.
   bool checkpointReadingStatsBeforeRestart();
@@ -616,7 +719,7 @@ class EpubReaderActivity final : public Activity {
   bool saveReadingProgress();
   bool saveLinkStack() const;
   void loadLinkStack();
-  void cacheCurrentSectionPosition();
+  void cacheCurrentSectionPosition(const SectionAnchor* anchor = nullptr);
   void pauseReadingPaceTimer(const char* reason = "unknown");
   void resumeReadingPaceTimer(const char* reason = "unknown");
   void armReadingPaceWarmup(const char* reason = "unknown");
@@ -653,7 +756,9 @@ class EpubReaderActivity final : public Activity {
   bool saveGlobalSettingsPreservingBookOverrides();
   bool beginGlobalSettingsEdit();
   void endGlobalSettingsEdit();
-  static bool saveReaderOptionsForBook(void* ctx);
+  bool pendingDrawerSave = false;
+  void flushDrawerSave();
+  static bool saveReaderOptionsForBook(void* ctx, bool closingLayout);
   static void saveDictionaryFontForBookReader(void* ctx, const char* familyName, uint8_t pointSize);
   static void persistReaderSdFontSettingsForBook(void* ctx);
   static void saveGlobalSettingsForBookReader(void* ctx);
@@ -662,18 +767,22 @@ class EpubReaderActivity final : public Activity {
   // Jump to a percentage of the book (0.0-100.0, two decimals meaningful), mapping it to spine and page.
   void jumpToPercent(float percent);
   void jumpToStablePage(uint32_t page);
+  std::atomic<bool> fontStepPending{false};
+  void stepReaderFont(bool larger, bool clamp);
   void reindexCurrentSection();
-  void prepareCurrentSectionForRelayout(bool preserveStatusBarAnchor = false);
+  void prepareCurrentSectionForRelayout(bool preserveStatusBarAnchor = false, const SectionAnchor* anchor = nullptr);
   void executeReaderQuickAction(CrossPointSettings::LONG_PRESS_MENU_ACTION action,
                                 bool dictionaryLookupFramebufferContainsPage = true,
                                 QuickLockTrigger quickLockTrigger = QuickLockTrigger::LongMenu);
   void openQuickActionsPopup();
   void executeFootnoteQuickAction(bool suppressInitialPowerRelease = false);
-  void openFootnoteSelect(bool returnToReaderMenu);
+  void openFootnoteSelect(bool returnToReaderMenu, bool suppressInitialPowerRelease = false);
 #if CROSSINK_APP_CAP_TOUCH
   bool handlePinchFontResize();
   void resetPinchFontGesture();
   void buildFootnoteTouchTargets(const Page& page, int fontId, int orientedMarginTop, int orientedMarginLeft);
+  void setFootnoteBackTarget(const Rect& target, int depth);
+  bool handleFootnoteBackTap(int touchX, int touchY);
   bool handleTouchFootnoteLink(int touchX, int touchY);
   bool replayDeferredFootnoteTap();
   bool openFootnoteAt(int touchX, int touchY);
@@ -702,15 +811,18 @@ class EpubReaderActivity final : public Activity {
   void cancelSilentNextChapterPrefetchForForwardTurn();
   bool isAtBookStart() const;
   void pageTurn(RenderLock& lock, bool isForwardTurn, const char* source);
+  bool cachedFinalDisplayPage = false;
+  bool isFinalDisplayPage() const;
+  float getDisplayBookProgressPercent() const;
   float getCurrentBookProgressPercent(float unavailable = 0.0f) const;
   // Caller holds RenderLock. Matches the status bar's chapter-group title.
-  std::string currentChapterTitle() const;
+  std::string currentChapterTitle(std::string* parentTitle = nullptr) const;
   void updateRecentBookEntry() const;
   void initializeCompletionPromptTrigger();
   bool isAtOrPastCompletionTrigger() const;
   bool shouldQueueCompletionPromptOnChapterExit() const;
   void queueCompletionPromptIfNeeded();
-  void setBookCompleted(bool isCompleted);
+  bool setBookCompleted(bool isCompleted);
   void showCompletedFeedback(bool isCompleted);
   void showStatusFeedback(BookStatus status);
   void showTiltPageTurnFeedback(bool enabled);
@@ -747,6 +859,7 @@ class EpubReaderActivity final : public Activity {
   void onEnter() override;
   void onExit() override;
   void prepareForSleep() override {
+    flushDrawerSave();
     suspendNextChapterBuild();
     flushFirstOpenRecents();
     if (!saveReadingProgress()) LOG_ERR("PEVT", "Reader progress save failed before sleep");
@@ -775,7 +888,7 @@ class EpubReaderActivity final : public Activity {
              (!hasIndexingPsram || section->currentPage + PARTIAL_REBUILD_START_MARGIN >= section->pageCount)));
   }
   void advanceBackgroundSectionBuild();
-  void runBackgroundSectionBuildStep();
+  bool runBackgroundSectionBuildStep();
   bool backgroundSectionBuildHasHeap();
   void idlePrewarmNextPage();
   void maybeRunAutoSync();
@@ -794,7 +907,7 @@ class EpubReaderActivity final : public Activity {
   void onUserInput() override;
   bool handleQuickLockUnlock(QuickLockTrigger trigger) override;
   bool canSnapshotForSleepOverlay() const override { return true; }
-  bool allowPowerAsConfirmInReaderMode() const override { return quickActionsPopup.isActive(); }
+  bool allowPowerAsConfirmInReaderMode() const override { return usesMenuButtonOrientation(); }
   bool blocksGlobalInput() const override { return quickActionsPopup.isActive(); }
   bool handleShortcutAction(CrossPointSettings::SHORT_PWRBTN action) override;
   bool openReaderSettingsMenu() override {
@@ -829,6 +942,7 @@ class EpubReaderActivity final : public Activity {
   // Used by SleepActivity to prepare the background for the overlay sleep mode.
   // Returns false if the page cannot be loaded (missing cache / file error).
   static bool drawCurrentPageToBuffer(const std::string& filePath, GfxRenderer& renderer);
+  static bool needsBookCss(const BookReaderSettingsData& settings);
   static BookReaderSettingsData readBookReaderSettings(const Epub& epub);
   using BookSettingsReadStatus = ReaderSettingsIO::ReadStatus;
   // Read only this cache's settings record; no EPUB parsing, migration or history scan.

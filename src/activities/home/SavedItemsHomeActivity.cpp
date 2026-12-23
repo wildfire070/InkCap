@@ -115,7 +115,7 @@ void SavedItemsHomeActivity::onEnter() {
   Activity::onEnter();
   {
     RenderLock lock(*this);
-    filenameFontSystem.ensureLoaded(renderer);
+    filenameFontSystem.refreshIfLoaded(renderer);
   }
   reloadSavedBooks();
   selectedIndex = 0;
@@ -238,7 +238,7 @@ void SavedItemsHomeActivity::buildListScreen(UiApp::ScreenType& screen) {
     items.push_back(item);
   }
   FilenameUiFontScope fonts(uiTarget, renderer);
-  fui::ListProps props;
+  auto props = makeUiListProps();
   props.items = items.data();
   props.count = static_cast<uint16_t>(items.size());
   props.selectedIndex = static_cast<int16_t>(selectedIndex);
