@@ -424,6 +424,9 @@ void buildCarouselCacheKey(const std::vector<RecentBook>& recentBooks, const Gfx
   // headers and menus are drawn live, so reading cannot invalidate this cache.
   key += SETTINGS.screenInverted ? "dark:1" : "dark:0";
   key += "safe-home:1";
+  // Centered artwork uses the current safe area and follows its rotation.
+  key += "carousel-centered:2";
+  key += static_cast<char>(renderer.getOrientation());
   for (const auto edge : renderer.getViewableInsets().edges) key += static_cast<char>(edge);
   // Artwork positions follow the global header's reserved space.
   if (SETTINGS.displayStatusBarTextSize != 0) {
@@ -586,6 +589,10 @@ void HomeActivity::loadRecentBooks(int maxBooks) {
     // Limit to maximum number of recent books
     if (recentBooks.size() >= maxBooks) {
       break;
+    }
+
+    if (coverGridUi && library::isRootClippingsExport(storedBook.path)) {
+      continue;
     }
 
     // Keep the first available file as Continue Reading, even when it is an export.
@@ -930,7 +937,7 @@ void HomeActivity::loadRecentCovers(int coverHeight) {
 void HomeActivity::onEnter() {
   {
     RenderLock lock(*this);
-    filenameFontSystem.ensureLoaded(renderer);
+    filenameFontSystem.refreshIfLoaded(renderer);
   }
 
   Activity::onEnter();
@@ -1687,7 +1694,7 @@ void HomeActivity::loop() {
 
   if (SETTINGS.longPwrBtn == CrossPointSettings::SHORT_PWRBTN::QUICK_ACTIONS &&
       mappedInput.isPressed(MappedInputManager::Button::Power) &&
-      mappedInput.getHeldTime() >= SETTINGS.getPowerButtonLongPressDuration()) {
+      mappedInput.getPowerHeldTime() >= SETTINGS.getPowerButtonLongPressDuration()) {
     quickActionsLongPowerHandled = true;
     handleShortcutAction(CrossPointSettings::SHORT_PWRBTN::QUICK_ACTIONS);
     return;
@@ -2583,6 +2590,11 @@ void HomeActivity::render(RenderLock&&) {
   coverRectY = homeTop;
   coverRectW = safe.width;
   coverRectH = homeCoverTileHeight;
+  if (SETTINGS.uiTheme == CrossPointSettings::UI_THEME::LYRA_CAROUSEL) {
+    coverRectH =
+        std::max(0, LyraCarouselTheme::artworkBottom(renderer, Rect{safe.x, homeTop, safe.width, homeCoverTileHeight}) -
+                        homeTop);
+  }
 
   GUI.drawRecentBookCover(renderer, Rect{safe.x, homeTop, safe.width, homeCoverTileHeight}, recentBooks, selectorIndex,
                           coverRendered, coverBufferStored, bufferRestored,

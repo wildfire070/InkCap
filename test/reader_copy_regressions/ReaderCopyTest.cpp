@@ -140,7 +140,7 @@ struct Epub {
   int guide = 2, guideReads = 0;
   int getSpineItemsCount() const { return spine.size(); }
   const Spine& getSpineItem(int i) const { return spine.at(i); }
-  int resolveHrefToSpineIndex(const std::string&) const;
+  int resolveHrefToSpineIndex(const std::string&, int) const;
   int getSpineIndexForTextReference() {
     ++guideReads;
     return guide;
@@ -166,6 +166,9 @@ struct AppState {
   uint16_t pendingClippingIndex = UINT16_MAX;
   void saveToFile() {}
 } APP_STATE;
+// Not under test here: this test is about COPY/link-resolution/restore, not
+// the silent-restart page-build resume feature, so it always reports no
+// pending restart.
 bool consumeSilentRestartReaderPageBuild(const std::string&, uint16_t&, uint16_t&, bool&) { return false; }
 struct Reader {
   std::unique_ptr<Epub> epub = std::make_unique<Epub>();
@@ -230,14 +233,14 @@ int main() {
 
   Epub book;
   book.spine = {{"a/chapter.xhtml"}, {"b/chapter.xhtml"}, {"other.xhtml"}};
-  assert(book.resolveHrefToSpineIndex("b/chapter.xhtml#note") == 1);
-  assert(book.resolveHrefToSpineIndex("a/chapter.xhtml") == 0);
-  assert(book.resolveHrefToSpineIndex("c/chapter.xhtml") == 0);
-  assert(book.resolveHrefToSpineIndex("other.xhtml") == 2);
-  assert(book.resolveHrefToSpineIndex("missing.xhtml") == -1);
-  assert(book.resolveHrefToSpineIndex("#note") == -1);
+  assert(book.resolveHrefToSpineIndex("b/chapter.xhtml#note", -1) == 1);
+  assert(book.resolveHrefToSpineIndex("a/chapter.xhtml", -1) == 0);
+  assert(book.resolveHrefToSpineIndex("c/chapter.xhtml", -1) == 0);
+  assert(book.resolveHrefToSpineIndex("other.xhtml", -1) == 2);
+  assert(book.resolveHrefToSpineIndex("missing.xhtml", -1) == -1);
+  assert(book.resolveHrefToSpineIndex("#note", -1) == -1);
   metadata.loaded = false;
-  assert(book.resolveHrefToSpineIndex("other.xhtml") == -1);
+  assert(book.resolveHrefToSpineIndex("other.xhtml", -1) == -1);
   metadata.loaded = true;
 
   for (int spine : {0, 1}) {

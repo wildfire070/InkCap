@@ -43,7 +43,7 @@ void XtcReaderChapterSelectionActivity::onEnter() {
   Activity::onEnter();
   {
     RenderLock lock(*this);
-    filenameFontSystem.ensureLoaded(renderer);
+    filenameFontSystem.refreshIfLoaded(renderer);
   }
   ignoreInitialUpRelease = mappedInput.isPhysicalPressed(MappedInputManager::Button::Up);
   ignoreInitialDownRelease = mappedInput.isPhysicalPressed(MappedInputManager::Button::Down);
@@ -159,7 +159,7 @@ void XtcReaderChapterSelectionActivity::buildChapterScreen(UiApp::ScreenType& sc
     return;
   }
   FilenameUiFontScope fonts(uiTarget, renderer);
-  fui::ListProps props;
+  auto props = makeUiListProps();
   props.labelText = screen.theme().bodyText;
   // screen.list() would otherwise also draw its own default-styled scroll
   // indicator; fui::drawListScrollIndicator() below already draws the real

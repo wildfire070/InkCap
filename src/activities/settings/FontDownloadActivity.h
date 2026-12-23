@@ -11,6 +11,7 @@
 #include "FontInstaller.h"
 #include "SdCardFont.h"
 #include "activities/Activity.h"
+#include "activities/RegionalProgressRefresh.h"
 #include "activities/ScreenTransitionRefresh.h"
 #include "util/ButtonNavigator.h"
 
@@ -38,6 +39,7 @@ struct Rect;
 #endif
 
 class FontDownloadActivity : public Activity {
+  RegionalProgressRefresh progressRefresh_;
 #ifdef SIMULATOR
   friend struct ScreenCalibrationSmokeTest;
 #endif
@@ -45,6 +47,8 @@ class FontDownloadActivity : public Activity {
   explicit FontDownloadActivity(GfxRenderer& renderer, MappedInputManager& mappedInput);
 
   void onEnter() override;
+  void prepareForSleep() override { progressRefresh_.reset(); }
+  void onFrontlightPanelOpened() override { progressRefresh_.reset(); }
   void onExit() override;
   void loop() override;
   void render(RenderLock&&) override;
@@ -87,6 +91,7 @@ class FontDownloadActivity : public Activity {
     size_t totalSize = 0;
     bool installed = false;
     bool hasUpdate = false;
+    bool scalableInstalled = false;
   };
 
   State state_ = WIFI_SELECTION;
@@ -155,8 +160,8 @@ class FontDownloadActivity : public Activity {
   bool internManifestString(const char* text, const char*& out);
   bool rebuildListItems();
   const SdCardFontFamilyInfo* findInstalledFamilyCandidate(const char* familyName) const;
-  bool installedFilesMatch(const ManifestFamily& family, bool& hasUpdate,
-                           std::string* resolvedFamilyName = nullptr) const;
+  bool installedFilesMatch(const ManifestFamily& family, bool& hasUpdate, std::string* resolvedFamilyName = nullptr,
+                           bool* scalableInstalled = nullptr) const;
   void resolveInstalledFamilyName(ManifestFamily& family) const;
   void clearManifestFamilies();
   void downloadFamily(ManifestFamily& family);

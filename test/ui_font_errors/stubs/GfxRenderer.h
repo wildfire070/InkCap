@@ -1,5 +1,8 @@
 #pragma once
 #include <EpdFont.h>
+#include <EpdFontFamily.h>
+
+#include <map>
 
 class GfxRenderer {
  public:
@@ -10,4 +13,9 @@ class GfxRenderer {
     ++bindings;
     return true;
   }
+  void setFilenameFallbackPreparation(void (*)(GfxRenderer&, int, const char*, uint32_t, EpdFontFamily::Style)) {}
+  const std::map<int, EpdFontFamily>& getFontMap() const { return fontMap_; }
+
+ private:
+  std::map<int, EpdFontFamily> fontMap_;
 };

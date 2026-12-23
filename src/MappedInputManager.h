@@ -97,6 +97,15 @@ class MappedInputManager {
   void update() const;
   void suppressNextBackRelease() { releaseSuppression.suppressBack(); }
   void suppressNextConfirmRelease() { releaseSuppression.suppressConfirm(); }
+  // Power taps can be delayed for one double-press window; replay only in the deciding frame.
+  void setPowerDoublePressFrame(bool active, bool deferRelease, bool replayRelease) {
+    powerDoublePressActive = active;
+    powerReleaseDeferred = deferRelease;
+    powerReleaseReplayed = replayRelease;
+  }
+  void cancelDoublePressContext() { ++doublePressEpoch; }
+  uint32_t doublePressContext() const { return doublePressEpoch; }
+  unsigned long getPowerHeldTime() const;
   void suppressNextPowerRelease() { releaseSuppression.suppressPower(); }
   void suppressNextSideRelease(Button button);
   void suppressNextFrontRelease(Button button);
@@ -262,6 +271,12 @@ class MappedInputManager {
   Button menuButton(Button direction) const;
   // Upper increases on vertical layouts; right increases on horizontal layouts.
   Button sliderIncreaseButton() const;
+  // Resolve the upper of the two assigned front adjustment keys in landscape.
+  // Portrait keeps its existing left/right slider assignments.
+  Button frontSliderIncreaseButton() const;
+  Button frontSliderDecreaseButton() const {
+    return frontSliderIncreaseButton() == Button::Left ? Button::Right : Button::Left;
+  }
   Button sliderDecreaseButton() const { return sliderIncreaseButton() == Button::Up ? Button::Down : Button::Up; }
   // Non-consuming: queued edges, held keys/fingers, or input in this frame.
   bool hasPendingActivity() const;
@@ -269,9 +284,11 @@ class MappedInputManager {
   bool wasAnyReleased() const;
   unsigned long getHeldTime() const;
   uint32_t buttonSampleTime() const;
-  // True when the current navigation context swaps the logical front navigation buttons.
-  bool isFrontNavButtonSwapActive() const;
   bool isSideButtonSwapActive() const;
+  // Resolve the long-press action for the physical key behind a reader navigation direction.
+  uint8_t readerNavigationLongAction(Button button) const;
+  // Resolve only short page turns; menu input and long-press shortcuts keep their mappings.
+  uint8_t readerPageTurnAction(Button button, uint8_t originalAction) const;
   Label withBackArrow(const char* text) const;
   Label withPreviousPageArrow(const char* text) const;
   Label withNextPageArrow(const char* text) const;
@@ -315,6 +332,10 @@ class MappedInputManager {
   bool edgeSlideQualified = false;
 #endif
   mutable ReleaseSuppression releaseSuppression;
+  mutable bool powerDoublePressActive = false;
+  mutable bool powerReleaseDeferred = false;
+  mutable bool powerReleaseReplayed = false;
+  uint32_t doublePressEpoch = 0;
   mutable uint8_t suppressedFrontReleases = 0;
 #ifdef SIMULATOR
   mutable uint8_t suppressedSimulatedFrontReleases = 0;

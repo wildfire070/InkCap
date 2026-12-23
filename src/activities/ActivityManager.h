@@ -130,8 +130,14 @@ class ActivityManager {
 
   // Task to render and display the activity
   TaskHandle_t renderTaskHandle = nullptr;
+#if !defined(SIMULATOR) && configNUM_CORES > 1
+  // Protected by RenderLock. The worker owns no Activity or book pointer.
+  TaskHandle_t chapterTask = nullptr;
+  void chapterTaskLoop();
+#endif
+  void runIdleRender();
   bool hasReaderRenderStack = false;
-  enum RenderWork : uint8_t { FullRender = 1, IdleRender = 2 };
+  enum RenderWork : uint8_t { FullRender = 1, IdleRender = 2, IdleChapter = 4 };
   std::atomic<uint8_t> queuedRenderWork{0};
   void notifyRenderTask(RenderWork work);
   // Guarded by RenderLock. Entry may explicitly render a ready loading screen
@@ -233,6 +239,7 @@ class ActivityManager {
   // The active activity has an open modal that owns all global shortcuts and
   // gestures until it is dismissed.
   bool blocksGlobalInput() const;
+  const Activity* inputActivity() const { return currentActivity.get(); }
   bool isHomeActivity() const;
   bool canSyncOpenEpubOverUsb() const;
   bool closeOpenEpubForUsbSync(std::string& path);
@@ -267,7 +274,7 @@ class ActivityManager {
   // If immediate is true, the update will be triggered immediately.
   // Otherwise, it will be deferred until the end of the current loop iteration.
   void requestUpdate(bool immediate = false);
-  void requestIdleRender() { notifyRenderTask(IdleRender); }
+  void requestIdleRender(bool allowChapterWorker);
 
   // Main-loop only, without RenderLock: restore the reader pixels covered by
   // a dismissed popup inside a partial-screen overlay.

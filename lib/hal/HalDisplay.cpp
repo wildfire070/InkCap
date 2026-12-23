@@ -20,6 +20,13 @@ bool restoreVisibleFrameIfSupported(Display& display) {
 }
 
 template <typename Display>
+void readPanelGrayLevels(const Display& display, uint8_t (&levels)[4]) {
+  if constexpr (requires { display.imageGrayLevels(levels); }) {
+    display.imageGrayLevels(levels);
+  }
+}
+
+template <typename Display>
 void setReaderRefreshIfSupported(Display& display, bool reading) {
   if constexpr (requires { display.setReaderRefresh(reading); }) display.setReaderRefresh(reading);
 }
@@ -42,6 +49,8 @@ HalDisplay display;
 HalDisplay::HalDisplay() : einkDisplay(EPD_SCLK, EPD_MOSI, EPD_CS, EPD_DC, EPD_RST, EPD_BUSY) {}
 
 HalDisplay::~HalDisplay() {}
+
+void HalDisplay::imageGrayLevels(uint8_t (&levels)[4]) const { readPanelGrayLevels(einkDisplay, levels); }
 
 void HalDisplay::startBegin() {
 #if !defined(SIMULATOR) && FREEINK_DEVICE_X4PRO
@@ -96,6 +105,13 @@ void HalDisplay::begin(bool seamless) {
   }
 }
 
+#if FREEINK_DEVICE_EEGO_A4
+uint8_t HalDisplay::calibrateVcom() {
+  HalSpiBus::Lock spiLock;
+  return einkDisplay.calibrateVcom();
+}
+#endif
+
 void HalDisplay::clearScreen(uint8_t color) const { einkDisplay.clearScreen(color); }
 
 void HalDisplay::drawImage(const uint8_t* imageData, uint16_t x, uint16_t y, uint16_t w, uint16_t h,
@@ -148,6 +164,15 @@ bool HalDisplay::supportsBoundedMonochromeWindow() const {
          BoardConfig::ACTIVE.displayController == BoardConfig::DisplayController::UC8279C;
 }
 
+bool HalDisplay::supportsMonochromeProgressWindow() const {
+  const auto* controller = getControllerName();
+  if (!controller || isInverted()) return false;
+  // X3's UC8179 and Picco's SSD path fall back to ordinary Fast in this
+  // SDK revision. X4-family UC8179 and EEGO support held-black updates.
+  return supportsBoundedMonochromeWindow() || std::strcmp(controller, "UC8279C") == 0 ||
+         (std::strcmp(controller, "UC8179") == 0 && (BoardConfig::isX4Pro() || BoardConfig::isX4Classic()));
+}
+
 bool HalDisplay::canUpdateGrayscaleWindow() const { return einkDisplay.canUpdateGrayscaleWindow(); }
 
 bool HalDisplay::displayGrayscaleWindow(uint16_t x, uint16_t y, uint16_t width, uint16_t height) {
@@ -187,6 +212,19 @@ void HalDisplay::powerOffBetweenFrames() { einkDisplay.powerOffBetweenFrames(); 
 #endif
 
 bool HalDisplay::supportsAsyncRefresh() const { return einkDisplay.supportsAsyncRefresh(); }
+
+bool HalDisplay::supportsTextPagePrerender() const {
+  if (BoardConfig::isEegoA4()) return true;
+  const auto* controller = getControllerName();
+  return (BoardConfig::isX4Pro() || BoardConfig::isX4Classic()) && controller &&
+         (std::strcmp(controller, "UC8179") == 0 || std::strcmp(controller, "UC8279") == 0);
+}
+
+void HalDisplay::setRefreshIdleHook(void (*hook)(void*), void* context) {
+  einkDisplay.setRefreshIdleHook(hook, context);
+}
+
+bool HalDisplay::isRefreshPending() const { return einkDisplay.isRefreshPending(); }
 
 HalDisplay::GrayscaleCapabilities HalDisplay::grayscaleCapabilities(GrayscaleMode mode) const {
   return einkDisplay.grayscaleCapabilities(mode);
@@ -386,11 +424,3 @@ void HalDisplay::controllerIdle() {
   einkDisplay.controllerIdle();
 #endif
 }
-
-#if FREEINK_DEVICE_EEGO_A4
-uint8_t HalDisplay::calibrateVcom() {
-  rejectPlainUiBaseline();
-  HalSpiBus::Lock spiLock;
-  return einkDisplay.calibrateVcom();
-}
-#endif

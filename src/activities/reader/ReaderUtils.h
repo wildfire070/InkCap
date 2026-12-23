@@ -19,8 +19,8 @@
 
 namespace ReaderUtils {
 
-constexpr unsigned long SKIP_HOLD_MS = 600;
-constexpr unsigned long GO_HOME_MS = 1000;
+constexpr unsigned long SKIP_HOLD_MS = ButtonPressTiming::READER_LONG_MS;
+constexpr unsigned long GO_HOME_MS = ButtonPressTiming::BACK_LONG_MS;
 // Hold duration to delete a row in the bookmark and clipping lists. Shared so the
 // same gesture cannot drift apart between the two lists.
 constexpr unsigned long DELETE_HOLD_MS = 1000;
@@ -236,9 +236,9 @@ inline PageTurnResult detectPageTurn(const MappedInputManager& input) {
   const bool frontPrev = input.wasReleased(MappedInputManager::Button::Left);
   const bool powerReleased = input.wasReleased(MappedInputManager::Button::Power);
   const bool shortPowerTurn = SETTINGS.shortPwrBtn == CrossPointSettings::SHORT_PWRBTN::PAGE_TURN && powerReleased &&
-                              input.getHeldTime() < SETTINGS.getPowerButtonLongPressDuration();
+                              input.getPowerHeldTime() < SETTINGS.getPowerButtonLongPressDuration();
   const bool longPowerTurn = SETTINGS.longPwrBtn == CrossPointSettings::SHORT_PWRBTN::PAGE_TURN && powerReleased &&
-                             input.getHeldTime() >= SETTINGS.getPowerButtonLongPressDuration();
+                             input.getPowerHeldTime() >= SETTINGS.getPowerButtonLongPressDuration();
   const bool powerTurn = shortPowerTurn || longPowerTurn;
   const bool frontNext = input.wasReleased(MappedInputManager::Button::Right) || powerTurn;
 

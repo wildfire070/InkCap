@@ -5,6 +5,7 @@
 #include "CrossPointSettings.h"
 #include "MappedInputManager.h"
 #include "ReaderUtils.h"
+#include "util/DoublePress.h"
 #include "util/QuickLockTrigger.h"
 
 // A reader owns one tracker for each logical side/front navigation button. Page turns fire
@@ -21,10 +22,12 @@ class ReaderButtonShortcuts {
     bool up = false;
     bool front = false;
     uint8_t action = CrossPointSettings::IGNORE;
+    bool doublePress = false;
   };
 
   static QuickLockTrigger quickLockTrigger(const Result& result) {
     if (result.front) return result.up ? QuickLockTrigger::FrontLeftLong : QuickLockTrigger::FrontRightLong;
+    if (result.doublePress) return result.up ? QuickLockTrigger::SideUpDouble : QuickLockTrigger::SideDownDouble;
     if (result.up) return result.longPress ? QuickLockTrigger::SideUpLong : QuickLockTrigger::SideUpShort;
     return result.longPress ? QuickLockTrigger::SideDownLong : QuickLockTrigger::SideDownShort;
   }
@@ -37,14 +40,23 @@ class ReaderButtonShortcuts {
   }
 
   Result update(MappedInputManager& input, const unsigned long now) {
-    Result upResult = updateOne(input, MappedInputManager::Button::Up, true, up_, now, SETTINGS.sideButtonUpShort,
-                                SETTINGS.sideButtonUpLong);
-    Result downResult = updateOne(input, MappedInputManager::Button::Down, false, down_, now,
-                                  SETTINGS.sideButtonDownShort, SETTINGS.sideButtonDownLong);
-    Result leftResult = updateOne(input, MappedInputManager::Button::Left, true, left_, now,
-                                  CrossPointSettings::PREVIOUS_PAGE, SETTINGS.frontButtonLeftLong);
-    Result rightResult = updateOne(input, MappedInputManager::Button::Right, false, right_, now,
-                                   CrossPointSettings::PAGE_TURN, SETTINGS.frontButtonRightLong);
+    if (sideContext_ != input.doublePressContext() || sideOrientation_ != SETTINGS.orientation) {
+      cancelDoublePresses();
+      sideContext_ = input.doublePressContext();
+      sideOrientation_ = SETTINGS.orientation;
+    }
+    Result upResult =
+        updateOne(input, MappedInputManager::Button::Up, true, up_, now, SETTINGS.sideButtonUpShort,
+                  input.readerNavigationLongAction(MappedInputManager::Button::Up), SETTINGS.sideButtonUpDouble);
+    Result downResult =
+        updateOne(input, MappedInputManager::Button::Down, false, down_, now, SETTINGS.sideButtonDownShort,
+                  input.readerNavigationLongAction(MappedInputManager::Button::Down), SETTINGS.sideButtonDownDouble);
+    Result leftResult =
+        updateOne(input, MappedInputManager::Button::Left, true, left_, now, CrossPointSettings::PREVIOUS_PAGE,
+                  input.readerNavigationLongAction(MappedInputManager::Button::Left));
+    Result rightResult =
+        updateOne(input, MappedInputManager::Button::Right, false, right_, now, CrossPointSettings::PAGE_TURN,
+                  input.readerNavigationLongAction(MappedInputManager::Button::Right));
     leftResult.front = rightResult.front = true;
     if (leftResult.triggered) return leftResult;
     if (rightResult.triggered) return rightResult;
@@ -54,8 +66,14 @@ class ReaderButtonShortcuts {
     return upResult;
   }
 
+  void cancelDoublePresses() {
+    up_.doublePress.reset();
+    down_.doublePress.reset();
+  }
+
  private:
   struct ButtonState {
+    DoublePress doublePress;
     unsigned long pressedAt = 0;
     bool tracking = false;
     bool actionFired = false;
@@ -64,10 +82,12 @@ class ReaderButtonShortcuts {
   ButtonState down_;
   ButtonState left_;
   ButtonState right_;
+  uint32_t sideContext_ = 0;
+  uint8_t sideOrientation_ = 0;
 
   static Result updateOne(MappedInputManager& input, const MappedInputManager::Button button, const bool up,
-                          ButtonState& state, const unsigned long now, const uint8_t shortAction,
-                          const uint8_t longAction) {
+                          ButtonState& state, const unsigned long now, const uint8_t originalShortAction,
+                          const uint8_t longAction, const uint8_t doubleAction = CrossPointSettings::IGNORE) {
     Result result;
     result.up = up;
     const bool pressEdge = input.wasPressed(button);
@@ -76,13 +96,26 @@ class ReaderButtonShortcuts {
       state.tracking = true;
       state.actionFired = false;
     }
+    const bool doubleEnabled = doubleAction != CrossPointSettings::IGNORE;
+    if (!doubleEnabled) state.doublePress.reset();
+    const bool pressed = input.isPressed(button);
+    const bool released = state.tracking && input.wasReleased(button);
+    const bool held = state.tracking && now - state.pressedAt >= SETTINGS.getReaderButtonLongPressDuration();
+    if (held) state.doublePress.reset();
+    if (doubleEnabled && !held && (!state.tracking || !state.actionFired)) {
+      const auto click = state.doublePress.update(now, pressed, released, SETTINGS.getDoublePressThreshold());
+      if (click != DoublePress::Event::None) {
+        result.consumed = result.triggered = true;
+        result.doublePress = click == DoublePress::Event::Double;
+        result.action = result.doublePress ? doubleAction : input.readerPageTurnAction(button, originalShortAction);
+      }
+    }
     if (!state.tracking) return result;
 
     result.consumed = true;
-    const bool pressed = input.isPressed(button);
-    const bool released = input.wasReleased(button);
+    const auto shortAction = input.readerPageTurnAction(button, originalShortAction);
     const bool immediatePageTurn =
-        longAction == CrossPointSettings::IGNORE &&
+        !doubleEnabled && longAction == CrossPointSettings::IGNORE &&
         (shortAction == CrossPointSettings::PAGE_TURN || shortAction == CrossPointSettings::PREVIOUS_PAGE);
     if (pressEdge && immediatePageTurn) {
       state.actionFired = true;
@@ -95,13 +128,13 @@ class ReaderButtonShortcuts {
       else
         input.suppressNextSideRelease(button);
     } else if (!state.actionFired && longAction != CrossPointSettings::IGNORE &&
-               now - state.pressedAt >= ReaderUtils::SKIP_HOLD_MS && (pressed || released)) {
+               now - state.pressedAt >= SETTINGS.getReaderButtonLongPressDuration() && (pressed || released)) {
       state.actionFired = true;
       result.triggered = true;
       result.longPress = true;
       result.action = longAction;
     } else if (released) {
-      if (!state.actionFired) {
+      if (!state.actionFired && (!doubleEnabled || held)) {
         result.triggered = true;
         result.action = shortAction;
       }

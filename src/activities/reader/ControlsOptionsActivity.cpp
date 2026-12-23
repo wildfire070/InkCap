@@ -13,6 +13,7 @@
 #include "SettingsList.h"
 #include "activities/settings/ButtonRemapActivity.h"
 #include "activities/settings/QuickActionsActivity.h"
+#include "components/SettingsHelpText.h"
 #include "components/TouchHeaderBackButton.h"
 #include "components/UITheme.h"
 #include "components/UiAppHelpers.h"
@@ -90,6 +91,7 @@ void ControlsOptionsActivity::rebuildSettingsList() {
   homeButtonSettings.clear();
   frontButtonSettings.clear();
   sideButtonSettings.clear();
+  pageTurnDirectionsSettings.clear();
   tapsGesturesSettings.clear();
   twoFingerSwipeSettings.clear();
   edgeGestureSettings.clear();
@@ -109,9 +111,23 @@ void ControlsOptionsActivity::rebuildSettingsList() {
   frontButtonSettings = buildControlsFrontButtonSettingsList(allSettings);
 #endif
   sideButtonSettings = buildControlsSideButtonSettingsList(allSettings);
+  if (deviceSupportsPageTurnDirections(gpio))
+    pageTurnDirectionsSettings = buildPageTurnDirectionsSettingsList(allSettings);
 
   setCurrentSettings();
   selectedIndex = 0;
+}
+
+void ControlsOptionsActivity::refreshOrientationOptions(uint8_t CrossPointSettings::* field) {
+  if (!deviceSupportsPageTurnDirections(gpio)) return;
+  if (field == &CrossPointSettings::frontButtonOrientationAware) {
+    frontButtonSettings = buildControlsFrontButtonSettingsList(getSettingsList());
+  } else if (field == &CrossPointSettings::sideButtonOrientationAware) {
+    sideButtonSettings = buildControlsSideButtonSettingsList(getSettingsList());
+  } else {
+    return;
+  }
+  setCurrentSettings();
 }
 
 void ControlsOptionsActivity::setCurrentSettings() {
@@ -127,6 +143,9 @@ void ControlsOptionsActivity::setCurrentSettings() {
       break;
     case SettingAction::ControlsSideButtons:
       currentSettings = &sideButtonSettings;
+      break;
+    case SettingAction::ControlsPageTurnDirections:
+      currentSettings = &pageTurnDirectionsSettings;
       break;
     case SettingAction::ControlsTapsGestures:
       currentSettings = &tapsGesturesSettings;
@@ -154,6 +173,8 @@ StrId ControlsOptionsActivity::activeSubmenuTitleId() const {
       return StrId::STR_FRONT_BUTTONS;
     case SettingAction::ControlsSideButtons:
       return StrId::STR_SIDE_BUTTONS;
+    case SettingAction::ControlsPageTurnDirections:
+      return StrId::STR_PAGE_TURN_DIRECTIONS;
     case SettingAction::ControlsTapsGestures:
       return StrId::STR_TAPS_AND_GESTURES;
     case SettingAction::ControlsTwoFingerSwipe:
@@ -222,7 +243,7 @@ void ControlsOptionsActivity::openEnumOptionPicker(const SettingInfo& setting) {
                         : OptionPopup::Note{};
   optionPopup.show(
       setting.nameId, options, currentIndex,
-      [selectedSetting](int selectedIndex) {
+      [this, selectedSetting](int selectedIndex) {
         if (selectedSetting.valuePtr != nullptr) {
           SETTINGS.*(selectedSetting.valuePtr) =
               enumRawValueForDisplayIndex(selectedSetting, static_cast<uint8_t>(selectedIndex));
@@ -231,6 +252,7 @@ void ControlsOptionsActivity::openEnumOptionPicker(const SettingInfo& setting) {
           }
           QuickActions::settingChanged(SETTINGS, selectedSetting.valuePtr);
           SETTINGS.saveToFile();
+          refreshOrientationOptions(selectedSetting.valuePtr);
         }
       },
       note);
@@ -249,6 +271,7 @@ void ControlsOptionsActivity::toggleCurrentSetting() {
     const bool cur = SETTINGS.*(setting.valuePtr);
     SETTINGS.*(setting.valuePtr) = !cur;
     SETTINGS.saveToFile();
+    refreshOrientationOptions(setting.valuePtr);
   } else if (setting.type == SettingType::ENUM && setting.valuePtr != nullptr) {
     if (currentSettingUsesOptionMenu(setting)) {
       openEnumOptionPicker(setting);
@@ -265,6 +288,7 @@ void ControlsOptionsActivity::toggleCurrentSetting() {
     }
     QuickActions::settingChanged(SETTINGS, setting.valuePtr);
     SETTINGS.saveToFile();
+    refreshOrientationOptions(setting.valuePtr);
   } else if (setting.type == SettingType::VALUE && setting.valuePtr != nullptr) {
     const int8_t cur = SETTINGS.*(setting.valuePtr);
     if (cur + setting.valueRange.step > setting.valueRange.max) {
@@ -397,6 +421,14 @@ void ControlsOptionsActivity::buildOptionsScreen(UiApp::ScreenType& screen) {
     screen.target().text(titleRect, I18N.get(submenuTitleId), titleStyle);
   }
 
+  if (activeSubmenu == SettingAction::ControlsPageTurnDirections) {
+#ifdef SIMULATOR
+    simulatorPageTurnHelpComplete =
+#endif
+        drawSettingsHelpText(screen, renderer, static_cast<int16_t>(metrics.contentSidePadding),
+                             tr(STR_PAGE_TURN_DIRECTIONS_HELP));
+  }
+
   const auto& currentSettingsList = *currentSettings;
   const std::string leftUpLabel = sideButtonGroupLabel(true);
   const std::string rightDownLabel = sideButtonGroupLabel(false);
@@ -440,7 +472,7 @@ void ControlsOptionsActivity::buildOptionsScreen(UiApp::ScreenType& screen) {
     items.push_back(item);
   }
 
-  fui::ListProps props;
+  auto props = makeUiListProps();
   props.items = items.data();
   props.count = static_cast<uint16_t>(items.size());
   props.selectedIndex = static_cast<int16_t>(selectedIndex);
@@ -455,6 +487,9 @@ void ControlsOptionsActivity::buildOptionsScreen(UiApp::ScreenType& screen) {
   }
   configureUiListSectionHeaders(props, screen.theme());
   const auto rows = configureUiList(props, screen.theme(), screen.body());
+#ifdef SIMULATOR
+  if (activeSubmenu == SettingAction::ControlsPageTurnDirections) simulatorPageTurnHelpComplete &= rows > 0;
+#endif
   visibleRows = rows > 0 ? rows : 1;
   topIndex = scrollListBy(topIndex, 0, visibleRows, settingsCount);
   props.topIndex = static_cast<uint16_t>(topIndex);

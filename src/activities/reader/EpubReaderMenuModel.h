@@ -3,7 +3,6 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
-#include <cstring>
 
 enum class EpubReaderMenuAction : uint8_t {
   SELECT_CHAPTER,
@@ -165,6 +164,7 @@ enum class ReaderDrawerCatalogItem : uint8_t {
   SendNearbyBook,
   BookWordHoldAction,
   SetBookReaderSettingsAsDefault,
+  AutoFitLineSpacing,
 };
 
 struct ReaderDrawerAvailability {
@@ -303,6 +303,7 @@ constexpr ReaderDrawerCatalog makeReaderDrawerCatalog(const ReaderDrawerAvailabi
   font.add(ReaderDrawerCatalogItem::DictionaryFont);
   font.add(ReaderDrawerCatalogItem::Spacing);
   font.add(ReaderDrawerCatalogItem::CharacterSpacing);
+  font.add(ReaderDrawerCatalogItem::AutoFitLineSpacing);
   font.add(ReaderDrawerCatalogItem::TextAa);
 #if FREEINK_DEVICE_EEGO_A4
   font.add(ReaderDrawerCatalogItem::TwoToneTextAa);
@@ -482,6 +483,7 @@ struct ReaderSettingsDraft {
   uint8_t twoToneTextAA = 0;
   uint8_t textDarkness = 0;
   uint8_t ruledLines = 0;
+  uint8_t epubAutoFitLineSpacing = 0;
   uint8_t focusReadingEnabled = 0;
   uint8_t guideReadingEnabled = 0;
   uint8_t hyphenationEnabled = 0;
@@ -495,19 +497,6 @@ struct ReaderSettingsDraft {
   uint8_t epubRenderMode = 0;
   uint8_t indexingMethod = 0;
 };
-
-inline void restoreReaderDraftFont(ReaderSettingsDraft& draft, const ReaderSettingsDraft& lastGood) {
-  draft.fontFamily = lastGood.fontFamily;
-  draft.readerFontPointSize = lastGood.readerFontPointSize;
-  draft.sdFontFamilyName = lastGood.sdFontFamilyName;
-}
-
-// A size picked from the installed family can be applied when the book resumes,
-// even if the drawer lacked enough memory to draw its optional sample.
-inline void restoreUnpreviewedSdFamily(ReaderSettingsDraft& draft, const ReaderSettingsDraft& lastGood) {
-  if (draft.sdFontFamilyName[0] && std::strcmp(draft.sdFontFamilyName.data(), lastGood.sdFontFamilyName.data()) != 0)
-    restoreReaderDraftFont(draft, lastGood);
-}
 
 enum class ReaderSettingsChangeMask : uint8_t {
   None = 0,

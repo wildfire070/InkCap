@@ -440,8 +440,9 @@ EpubReaderDrawerActivity::EpubReaderDrawerActivity(
     GfxRenderer& renderer, MappedInputManager& mappedInput, std::shared_ptr<Epub> epub,
     const EpubReaderPreviewModel* previewModel, const float bookProgressPercent, const uint32_t chapterPage,
     const uint32_t chapterPageCount, const bool chapterPageCountEstimated, const bool hasFootnotes,
-    const bool hasDictionary, const bool hasBookmarks, const bool hasClippings, const bool isCurrentPageBookmarked,
-    const bool isBookCompleted, const bool isAo3Book, const bool isBookArchived, const bool showReadingPaceReset,
+    const bool hasDictionary, const bool hasBookmarks, const bool hasClippings,
+    const std::optional<bool> isCurrentPageBookmarked, const bool isBookCompleted, const bool isAo3Book,
+    const bool isBookArchived, const bool showReadingPaceReset,
     const bool globalStatsEnabled, const bool bookStatsEnabled, const uint32_t stableCurrentPage,
     const uint32_t stablePageCount, const uint16_t autoPageTurnIntervalSeconds, const bool automaticPageTurnActive,
     SaveSettingsCallback saveReaderSettingsCallback, void* saveReaderSettingsContext,
@@ -485,7 +486,6 @@ EpubReaderDrawerActivity::EpubReaderDrawerActivity(
       state(initialState),
       draft(captureSettings()),
       sourceSettings(draft),
-      lastGoodPreviewSettings(draft),
       saveReaderSettingsCallback(saveReaderSettingsCallback),
       saveReaderSettingsContext(saveReaderSettingsContext),
       saveGlobalSettingsCallback(saveGlobalSettingsCallback),
@@ -505,7 +505,6 @@ EpubReaderDrawerActivity::EpubReaderDrawerActivity(
     std::strncpy(this->dictionaryFontFamilyName, dictionaryFontFamilyName, sizeof(this->dictionaryFontFamilyName) - 1);
   }
   if (!this->previewModel) this->previewModel = this->ownedPreviewModel.get();
-  previewUnavailable = !mappedInput.hasTouchHardware() && !this->previewModel;
   // The button menu paints the whole screen, including its sample preview.
   previewDirty = !mappedInput.hasTouchHardware();
 }
@@ -526,7 +525,7 @@ void EpubReaderDrawerActivity::onEnter() {
   // Only the full-screen button drawer displays the book/chapter summary.
   if (!mappedInput.hasTouchHardware()) {
     RenderLock lock(*this);
-    filenameFontSystem.ensureLoaded(renderer);
+    filenameFontSystem.refreshIfLoaded(renderer);
   }
   if (mappedInput.hasTouchHardware()) mappedInput.setReaderTouchscreenOverride(true);
 
@@ -568,7 +567,6 @@ void EpubReaderDrawerActivity::onExit() {
     LOG_DBG("ERDM", "Button preview released: free=%u maxAlloc=%u", heap.freeHeap, heap.maxAllocHeap);
     (void)heap;
   }
-  dictionaryRegistry.clear();
   // The reader remains active beneath this drawer. Keep the small catalog for
   // its resident scalable family so reopening Font Size avoids an SD rescan.
 #if CROSSINK_SCALABLE_FONTS
@@ -685,19 +683,19 @@ void EpubReaderDrawerActivity::discoverDictionaries() {
     dictionaryLabels.push_back(entry.name);
     dictionaryPaths.push_back(entry.basePath);
   }
+  dictionaryRegistry.clear();  // Labels and paths now belong to the drawer.
   bookDictionaryPath = epub ? Dictionary::readDictPath(epub->getCachePath().c_str()) : std::string{};
 }
 
-void EpubReaderDrawerActivity::commitSettings() {
+void EpubReaderDrawerActivity::commitSettings(const bool closingLayout) {
   if (!settingsChanged) return;
   // A render may still be borrowing SETTINGS to draw its preview. Let it
   // restore the live settings before saving the book's final selection.
   std::optional<RenderLock> lock;
   if (!RenderLock::heldByCurrentTask()) lock.emplace();
-  if (!mappedInput.hasTouchHardware()) restoreUnpreviewedSdFamily(draft, lastGoodPreviewSettings);
   applySettings(draft);
   if (saveReaderSettingsCallback) {
-    const bool hasOverrides = saveReaderSettingsCallback(saveReaderSettingsContext);
+    const bool hasOverrides = saveReaderSettingsCallback(saveReaderSettingsContext, closingLayout);
     // Leaving Safe Mode can restore saved choices for other fields.
     draft = captureSettings();
     if (hasBookReaderOverrides != hasOverrides) {
@@ -726,6 +724,7 @@ ReaderSettingsDraft EpubReaderDrawerActivity::captureSettings() {
   value.twoToneTextAA = SETTINGS.twoToneTextAA;
   value.textDarkness = SETTINGS.textDarkness;
   value.ruledLines = SETTINGS.ruledLines;
+  value.epubAutoFitLineSpacing = SETTINGS.epubAutoFitLineSpacing;
   value.focusReadingEnabled = SETTINGS.focusReadingEnabled;
   value.guideReadingEnabled = SETTINGS.guideReadingEnabled;
   value.hyphenationEnabled = SETTINGS.hyphenationEnabled;
@@ -757,6 +756,7 @@ void EpubReaderDrawerActivity::applySettings(const ReaderSettingsDraft& value) {
   SETTINGS.twoToneTextAA = value.twoToneTextAA;
   SETTINGS.textDarkness = value.textDarkness;
   SETTINGS.ruledLines = value.ruledLines;
+  SETTINGS.epubAutoFitLineSpacing = value.epubAutoFitLineSpacing;
   SETTINGS.focusReadingEnabled = value.focusReadingEnabled;
   SETTINGS.guideReadingEnabled = value.guideReadingEnabled;
   SETTINGS.hyphenationEnabled = value.hyphenationEnabled;
@@ -772,6 +772,8 @@ void EpubReaderDrawerActivity::applySettings(const ReaderSettingsDraft& value) {
 }
 
 void EpubReaderDrawerActivity::markSettingChanged(const ReaderSettingsChangeMask mask) {
+  layoutPending = false;
+  lastEditMs = millis();
   settingsChanged = true;
   didChangeSettings = true;
   if (hasReaderSettingsChange(mask, ReaderSettingsChangeMask::Preview)) {
@@ -791,7 +793,8 @@ void EpubReaderDrawerActivity::closeAndReturn(const bool cancelled, const EpubRe
   finishTtfRenderingEdit();
 #endif
   const bool changed = didChangeSettings;
-  commitSettings();
+  layoutPending = false;
+  commitSettings(cancelled && hasReaderSettingsChange(changeMask, ReaderSettingsChangeMask::Relayout));
   MenuResult menu{cancelled ? -1 : static_cast<int>(action), draft.orientation, changed};
   menu.drawerState = state;
   menu.changeMask = changeMask;
@@ -1216,7 +1219,23 @@ void EpubReaderDrawerActivity::buildRows(UiApp::ScreenType& screen) {
       toggle.checked = rowToggleValue(row);
       toggle.toggleAction = ACTION_ROW;
       toggle.toggleValue = static_cast<int16_t>(top + i);
+      // FreeInkUI overlays the switch on the setting row. Reserve its space
+      // before drawing the label, including on narrow screens and in translations.
+      const int labelWidth =
+          screen.body().width - 2 * props.sidePadding - std::max<int>(18, toggle.toggleWidth) - props.textGap;
+      const bool needsFit =
+          screen.target().measureText(props.labelText.font, props.label, props.labelText).width > labelWidth;
+      const bool useCompactFont = needsFit && renderer.getTextWidth(UI_10_FONT_ID, props.label) <= labelWidth;
+      std::string shortenedLabel;
+      if (useCompactFont) {
+        toggle.row.labelText.font = fui::GfxRendererTarget::FONT_LABEL;
+        uiTarget.setFont(toggle.row.labelText.font, UI_10_FONT_ID);
+      } else if (needsFit) {
+        shortenedLabel = renderer.truncatedText(uiScaleSpec().bodyFontId, props.label, labelWidth);
+        toggle.row.label = shortenedLabel.c_str();
+      }
       screen.toggleRow(toggle, buttonDevice ? rowHeight : 0);
+      if (useCompactFont) ReaderSliderHints::bindFont(uiTarget);
     } else {
       const fui::Rect rowBounds{screen.body().x, screen.body().y, screen.body().width, rowHeight};
       screen.settingRow(props, buttonDevice ? rowHeight : 0);
@@ -1260,9 +1279,18 @@ void EpubReaderDrawerActivity::buildCharacterSpacingPane(UiApp::ScreenType& scre
 void EpubReaderDrawerActivity::buildSpacingPane(UiApp::ScreenType& screen) {
   buildPaneHeader(screen);
   char lineValue[16];
-  std::snprintf(lineValue, sizeof(lineValue), "%u%%", draft.lineHeightPercent);
+  // Show the fitted value for the rendered page, but keep the slider anchored
+  // to the saved spacing. A layout edit makes the old measurement stale.
+  const bool showFitted = fittedSpacingTenths && draft.epubAutoFitLineSpacing &&
+                          !hasReaderSettingsChange(changeMask, ReaderSettingsChangeMask::Relayout) &&
+                          !buttonSliderState.editing;
+  if (showFitted) {
+    std::snprintf(lineValue, sizeof(lineValue), "%u.%u%%", fittedSpacingTenths / 10U, fittedSpacingTenths % 10U);
+  } else {
+    std::snprintf(lineValue, sizeof(lineValue), "%u%%", draft.lineHeightPercent);
+  }
   ReaderSliderRowProps line;
-  line.label = tr(STR_LINE_SPACING);
+  line.label = showFitted ? tr(STR_FITTED_LINE_SPACING) : tr(STR_LINE_SPACING);
   line.value = lineValue;
   line.sliderValue = byteToPermille(draft.lineHeightPercent, CrossPointSettings::MIN_LINE_HEIGHT_PERCENT,
                                     CrossPointSettings::MAX_LINE_HEIGHT_PERCENT);
@@ -1527,7 +1555,7 @@ void EpubReaderDrawerActivity::buildConfirmButton(UiApp::ScreenType& screen) {
 void EpubReaderDrawerActivity::buildDictionaryPane(UiApp::ScreenType& screen) {
   buildPaneHeader(screen);
   const int total = static_cast<int>(dictionaryLabels.size());
-  fui::ListProps props;
+  auto props = makeUiListProps();
   // screen.list() would otherwise also draw its own default-styled scroll
   // indicator; fui::drawListScrollIndicator() below already draws the real
   // one, themed via listScrollWidth/Side/Inset (see FileBrowserActivity's
@@ -1579,7 +1607,7 @@ void EpubReaderDrawerActivity::buildFontFamilyPane(UiApp::ScreenType& screen) {
   buildPaneHeader(screen);
   const int total = static_cast<int>(fontLabels.size());
   const fui::Rect listBounds = screen.body();
-  fui::ListProps props;
+  auto props = makeUiListProps();
   // This picker has no subtitles, so it does not need the default
   // label-plus-subtitle row height that left a conspicuous blank band above
   // the tab row when scrolling.
@@ -1620,7 +1648,7 @@ void EpubReaderDrawerActivity::buildEnumOptionsPane(UiApp::ScreenType& screen) {
   buildPaneHeader(screen);
   const int total = static_cast<int>(enumOptionLabels.size());
   const fui::Rect listBounds = screen.body();
-  fui::ListProps props;
+  auto props = makeUiListProps();
   // screen.list() would otherwise also draw its own default-styled scroll
   // indicator; fui::drawListScrollIndicator() below already draws the real
   // one, themed via listScrollWidth/Side/Inset (see FileBrowserActivity's
@@ -1659,7 +1687,7 @@ void EpubReaderDrawerActivity::buildTtfRenderingPane(UiApp::ScreenType& screen) 
   const auto& rows = activeRows();
   const int total = static_cast<int>(rows.size());
   const fui::Rect listBounds = screen.body();
-  fui::ListProps props;
+  auto props = makeUiListProps();
   visibleRows = configureDrawerList(props, screen.theme(), listBounds);
   const int top = std::clamp<int>(state.paneTopIndex, 0, std::max(0, total - visibleRows));
   state.paneTopIndex = static_cast<int16_t>(top);
@@ -1989,10 +2017,11 @@ void EpubReaderDrawerActivity::activateRow(const RowId row) {
     case RowId::ExtraSpacing:
     case RowId::ForceIndents:
     case RowId::EmbeddedStyle:
+    case RowId::AutoFitLineSpacing:
       toggleSetting(row);
       return;
     case RowId::BookmarkToggle:
-      isCurrentPageBookmarked = !isCurrentPageBookmarked;
+      if (isCurrentPageBookmarked.has_value()) isCurrentPageBookmarked = !*isCurrentPageBookmarked;
       closeAndReturn(false, EpubReaderMenuAction::BOOKMARK_TOGGLE, !mappedInput.hasTouchHardware());
       return;
     case RowId::ToggleCompleted:
@@ -2090,6 +2119,9 @@ void EpubReaderDrawerActivity::toggleSetting(const RowId row) {
       break;
     case RowId::PublisherPages:
       draft.publisherPageNumbers = !draft.publisherPageNumbers;
+      break;
+    case RowId::AutoFitLineSpacing:
+      draft.epubAutoFitLineSpacing = !draft.epubAutoFitLineSpacing;
       break;
     case RowId::ExtraSpacing:
       draft.extraParagraphSpacing = !draft.extraParagraphSpacing;
@@ -2859,32 +2891,35 @@ bool EpubReaderDrawerActivity::renderPreview(int& previewFontId,
 #endif
   if (!previewDirty) return false;
   previewDirty = false;
-  const auto releasePreviewIfBelowReserve = [this, &previewFontId] {
-    if (!ownedPreviewModel) return false;
-    const auto heap = MemoryBudget::snapshot();
-    if (MemoryBudget::hasHeap(heap, MemoryBudget::EPUB_TEXT_LAYOUT_MIN_FREE,
-                              MemoryBudget::EPUB_TEXT_LAYOUT_MIN_MAX_ALLOC))
-      return false;
-    LOG_ERR("ERDM", "Button preview exhausted EPUB layout reserve: free=%u maxAlloc=%u", heap.freeHeap,
-            heap.maxAllocHeap);
-    restoreUnpreviewedSdFamily(draft, lastGoodPreviewSettings);
-    state.pendingFontIndex = -1;
-    previewUnavailable = true;
+  // A sample is optional. Keep the selected family and let the reader load
+  // it after the drawer is gone, even when there is no room for a sample.
+  const auto skipSample = [&] {
+    prewarmScope.reset();
+    fontPreviewLoading = false;
     previewFontId = -1;
     renderPreviewUnavailable();
-    return true;
+    return false;
+  };
+  const auto reserveSample = [this] {
+    const auto before = MemoryBudget::snapshot();
+    if (MemoryBudget::hasHeapForReaderSample(before)) return true;
+    // No glyphs are borrowed before the scan or after the single BW pass.
+    if (auto* cache = renderer.getFontCacheManager()) cache->releaseSdFontCaches();
+    // Keep names and size ranges for the picker. Indexed paths reload on demand.
+    for (const auto& family : sdFontSystem.registry().getFamilies()) family.releaseDetails();
+    const auto after = MemoryBudget::snapshot();
+    LOG_DBG("ERDM", "Sample reclaim: free=%u->%u maxAlloc=%u->%u", before.freeHeap, after.freeHeap, before.maxAllocHeap,
+            after.maxAllocHeap);
+    return MemoryBudget::hasHeapForReaderSample(after);
   };
   if (!previewModel || !previewModel->valid()) {
-    if (previewUnavailable) {
-      renderPreviewUnavailable();
-      return false;
-    }
+    if (CROSSINK_APP_READER_SAMPLE_PREVIEW) return skipSample();
     if (!previewFontMetricsChanged) return false;
     const fui::Rect preview = previewBounds();
     renderer.fillRect(preview.x, preview.y, preview.width, preview.height, ReaderUtils::readerDarkModeEnabled());
     return true;
   }
-  if (CROSSINK_APP_READER_SAMPLE_PREVIEW && releasePreviewIfBelowReserve()) return false;
+  if (ownedPreviewModel && !reserveSample()) return skipSample();
   if (fontPreviewLoading) {
     GUI.drawPopup(renderer, tr(STR_LOADING), true);
     fontPreviewLoading = false;
@@ -2897,15 +2932,15 @@ bool EpubReaderDrawerActivity::renderPreview(int& previewFontId,
   const bool fontLoaded =
       previewSettings.sdFontFamilyName[0] == '\0' ||
       sdFontSystem.resolveFontId(previewSettings.sdFontFamilyName.data(), previewSettings.readerFontPointSize) != 0;
+  // Capture the same draft and loaded font as the visible sample. Idle
+  // steps consume this immutable spec without swapping global settings.
+  if (stageLayout && hasReaderSettingsChange(changeMask, ReaderSettingsChangeMask::Relayout)) {
+    layoutPending = fontLoaded && stageLayout(saveReaderSettingsContext, previewFontId);
+  }
   applySettings(liveSettings);
   if (!fontLoaded && ownedPreviewModel) {
     LOG_ERR("ERDM", "Could not load selected SD font for button preview");
-    restoreReaderDraftFont(draft, lastGoodPreviewSettings);
-    state.pendingFontIndex = -1;
-    previewUnavailable = true;
-    previewFontId = -1;
-    renderPreviewUnavailable();
-    return false;
+    return skipSample();
   }
   if (auto* fontCacheManager = renderer.getFontCacheManager()) {
     prewarmScope.emplace(*fontCacheManager, FontCacheManager::PreparationPolicy::Normal);
@@ -2913,19 +2948,16 @@ bool EpubReaderDrawerActivity::renderPreview(int& previewFontId,
                           previewFontId);  // Scan the page text before loading the selected font's glyphs.
     if (!prewarmScope->endScanAndPrewarm() && ownedPreviewModel) {
       LOG_ERR("ERDM", "Could not prewarm selected font for button preview");
-      restoreUnpreviewedSdFamily(draft, lastGoodPreviewSettings);
-      state.pendingFontIndex = -1;
-      previewUnavailable = true;
-      previewFontId = -1;
-      renderPreviewUnavailable();
-      return false;
+      return skipSample();
     }
-    if (releasePreviewIfBelowReserve()) return false;
+    if (ownedPreviewModel && !MemoryBudget::hasHeapForReaderSample(MemoryBudget::snapshot(), true)) return skipSample();
   }
   renderPreviewContents(previewSettings, previewFontId);
-  if (releasePreviewIfBelowReserve()) return false;
-  lastGoodPreviewSettings = previewSettings;
-  previewUnavailable = false;
+  // End the glyph scope before checking the normal reserve again.
+  if (ownedPreviewModel) {
+    prewarmScope.reset();
+    if (!reserveSample()) return skipSample();
+  }
   return true;
 }
 
@@ -2943,7 +2975,17 @@ void EpubReaderDrawerActivity::renderPreviewWithAntiAliasing(const int previewFo
       renderer, [this, &previewSettings, previewFontId] { renderPreviewText(previewSettings, previewFontId); });
 }
 
+bool EpubReaderDrawerActivity::canPrepareLayout() const {
+  constexpr uint32_t quietMs = 180;
+  return layoutPending && millis() - lastEditMs.load() >= quietMs && !mappedInput.hasPendingActivity();
+}
+
+void EpubReaderDrawerActivity::renderIdle() {
+  if (canPrepareLayout() && !advanceLayout(saveReaderSettingsContext)) layoutPending = false;
+}
+
 void EpubReaderDrawerActivity::loop() {
+  if (canPrepareLayout()) activityManager.requestIdleRender(false);
 #if CROSSINK_SCALABLE_FONTS
   if (ttfResetPopup.handleInput(mappedInput, [this] { requestUpdate(); })) {
     if (!ttfResetPopup.isActive()) {
@@ -3120,8 +3162,12 @@ void EpubReaderDrawerActivity::loop() {
       });
       if (mappedInput.wasReleased(button)) requestUpdate();
     };
-    handleDirection(MappedInputManager::Button::Left, ReaderButtonSliderInput::Previous, -1);
-    handleDirection(MappedInputManager::Button::Right, ReaderButtonSliderInput::Next, 1);
+    const bool characterSpacing = state.pane == ReaderDrawerPane::CharacterSpacing && buttonSliderState.editing;
+    const auto decrease = characterSpacing ? mappedInput.frontSliderDecreaseButton() : MappedInputManager::Button::Left;
+    const auto increase =
+        characterSpacing ? mappedInput.frontSliderIncreaseButton() : MappedInputManager::Button::Right;
+    handleDirection(decrease, ReaderButtonSliderInput::Previous, -1);
+    handleDirection(increase, ReaderButtonSliderInput::Next, 1);
     // Outside edit mode the side keys select a row; while editing they adjust its value.
     const auto previous =
         buttonSliderState.editing ? mappedInput.sliderDecreaseButton() : MappedInputManager::Button::Up;
@@ -3212,11 +3258,6 @@ void EpubReaderDrawerActivity::render(RenderLock&&) {
 #if CROSSINK_APP_READER_SAMPLE_PREVIEW
   previewDirty = true;  // The full-screen UI cleared the sample area as well.
   previewRendered = renderPreview(previewFontId, previewPrewarmScope);
-  if (showsSamplePreview() && previewUnavailable) {
-    renderUiApp(app, uiTarget);  // A failed font selection rolled the draft back; repaint its values too.
-    drawButtonBookHeader();
-    renderPreviewUnavailable();
-  }
 #endif
   uiReady = true;
   if (!mappedInput.hasTouchHardware()) {
@@ -3249,14 +3290,24 @@ void EpubReaderDrawerActivity::render(RenderLock&&) {
       previousLabel = tr(STR_DIR_LEFT);
       nextLabel = tr(STR_DIR_RIGHT);
     } else if (fineAdjustment) {
-      previousLabel = "-1";
-      nextLabel = "+1";
+      const bool increaseOnLeft = state.pane == ReaderDrawerPane::CharacterSpacing &&
+                                  mappedInput.frontSliderIncreaseButton() == MappedInputManager::Button::Left;
+      previousLabel = increaseOnLeft ? "+1" : "-1";
+      nextLabel = increaseOnLeft ? "-1" : "+1";
     }
     const auto labels =
         mappedInput.mapLabels(mappedInput.withBackArrow(tr(STR_BACK)), confirmLabel, previousLabel, nextLabel);
     GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4, true);
   }
-  renderer.displayBuffer(HalDisplay::FAST_REFRESH);
+  {
+#if FREEINK_DEVICE_X4PRO
+    // Keep the visible book in reader mode even after a child screen restores
+    // the backdrop. Restore UI mode before any preview passes.
+    const bool overlay = !buttonDevice && drawerEdge > 0;
+    const ReaderUtils::ReaderRefreshScope refresh(renderer, GfxRenderer::RefreshContent::Text, overlay);
+#endif
+    renderer.displayBuffer(HalDisplay::FAST_REFRESH);
+  }
   // Button menus repaint the sample on every navigation step. A grayscale pass
   // here would add a second panel refresh and flash the preview each time.
   if (!CROSSINK_APP_READER_SAMPLE_PREVIEW &&
@@ -3341,6 +3392,8 @@ const char* EpubReaderDrawerActivity::rowLabel(const RowId row) const {
       return tr(STR_PUBLISHER_PAGE_NUMBERS);
     case RowId::ExtraSpacing:
       return tr(STR_EXTRA_SPACING);
+    case RowId::AutoFitLineSpacing:
+      return tr(STR_EPUB_AUTO_FIT_LINE_SPACING);
     case RowId::ForceIndents:
       return tr(STR_FORCE_PARAGRAPH_INDENTS);
     case RowId::PublisherFonts:
@@ -3356,7 +3409,8 @@ const char* EpubReaderDrawerActivity::rowLabel(const RowId row) const {
     case RowId::GoToStablePage:
       return tr(STR_GO_TO_STABLE_PAGE);
     case RowId::BookmarkToggle:
-      return isCurrentPageBookmarked ? tr(STR_REMOVE_BOOKMARK) : tr(STR_ADD_BOOKMARK);
+      if (!isCurrentPageBookmarked.has_value()) return tr(STR_TOGGLE_BOOKMARK);
+      return *isCurrentPageBookmarked ? tr(STR_REMOVE_BOOKMARK) : tr(STR_ADD_BOOKMARK);
     case RowId::ViewBookmarks:
       return tr(STR_VIEW_BOOKMARKS);
     case RowId::Screenshot:
@@ -3579,6 +3633,7 @@ bool EpubReaderDrawerActivity::rowIsToggle(const RowId row) const {
     case RowId::ExtraSpacing:
     case RowId::ForceIndents:
     case RowId::EmbeddedStyle:
+    case RowId::AutoFitLineSpacing:
 #if CROSSINK_SCALABLE_FONTS
     case RowId::TtfStemDarkening:
 #endif
@@ -3634,6 +3689,8 @@ bool EpubReaderDrawerActivity::rowToggleValue(const RowId row) const {
       return draft.publisherPageNumbers;
     case RowId::ExtraSpacing:
       return draft.extraParagraphSpacing;
+    case RowId::AutoFitLineSpacing:
+      return draft.epubAutoFitLineSpacing;
     case RowId::ForceIndents:
       return draft.forceParagraphIndents;
 #if CROSSINK_SCALABLE_FONTS

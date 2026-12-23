@@ -25,6 +25,7 @@
 #include "MappedInputManager.h"
 #include "Memory.h"
 #include "PageWordGeometry.h"
+#include "ReaderRefreshScope.h"
 #include "ReaderRuling.h"
 #include "ReaderUtils.h"
 #include "components/UITheme.h"
@@ -760,9 +761,8 @@ void DictionaryWordSelectActivity::finishTouchLookupOnCurrentPage(const std::str
 }
 
 bool DictionaryWordSelectActivity::continueTouchSelectionOnNextPage() {
-  // Clipping preloads three pages, but dictionary lookup intentionally owns
-  // just one page working set. Retain the first endpoint and switch to page
-  // one only after a real drag reaches page zero's final word.
+  // Unlike direct clipping, this lookup flow only carries a phrase across
+  // one page break. Advance after a real drag reaches page zero's final word.
   if (activePageOffset_ != 0 || !hasNextReaderPage_ || !readerPageLoad_) return false;
 
   int firstIdx = -1;
@@ -1324,7 +1324,7 @@ void DictionaryWordSelectActivity::loop() {
     return;
   }
 
-  if (navigator.handleNavigation(mappedInput, renderer)) {
+  if (navigator.handleNavigation(mappedInput)) {
     requestUpdate();
   }
 
@@ -1371,7 +1371,7 @@ void DictionaryWordSelectActivity::render(RenderLock&&) {
       // transition failures on consecutive fast partial refreshes, so it's intentionally not
       // wired up here. The savings come from skipping page->render, which dominates the
       // pre-optimization cost; the full push at the end is a hardware floor (~444ms).
-      renderer.displayBuffer(HalDisplay::FAST_REFRESH);
+      ReaderUtils::displayTextSelection(renderer);
       prevHighlightIdx_ = currIdx;
       return;
     }
@@ -1423,7 +1423,7 @@ void DictionaryWordSelectActivity::render(RenderLock&&) {
 #if CROSSINK_APP_CAP_TOUCH
       drawTouchSelection();
 #endif
-      renderer.displayBuffer(HalDisplay::FAST_REFRESH);
+      ReaderUtils::displayTextSelection(renderer);
       prevHighlightIdx_ = currIdx;
       nextRenderMode_ = snapshotPrimed ? RenderMode::Differential : RenderMode::FullPage;
       return;
@@ -1445,7 +1445,7 @@ void DictionaryWordSelectActivity::render(RenderLock&&) {
 #if CROSSINK_APP_CAP_TOUCH
     drawTouchSelection();
 #endif
-    renderer.displayBuffer(HalDisplay::FAST_REFRESH);
+    ReaderUtils::displayTextSelection(renderer);
     return;
   }
   if (page->hasImages()) {
@@ -1492,7 +1492,7 @@ void DictionaryWordSelectActivity::render(RenderLock&&) {
 #if CROSSINK_APP_CAP_TOUCH
   drawTouchSelection();
 #endif
-  renderer.displayBuffer(HalDisplay::FAST_REFRESH);
+  ReaderUtils::displayTextSelection(renderer);
 
   prevHighlightIdx_ = currIdx;
   nextRenderMode_ = snapshotPrimed ? RenderMode::Differential : RenderMode::FullPage;

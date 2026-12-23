@@ -81,6 +81,7 @@ uint32_t changedReaderSettingsMask(const ReaderSettingsSnapshot& current, const 
   if (current.textDarkness != global.textDarkness) mask |= TEXT_DARKNESS_OVERRIDE;
   if (current.twoToneTextAA != global.twoToneTextAA) mask |= TWO_TONE_TEXT_AA_OVERRIDE;
   if (current.ruledLines != global.ruledLines) mask |= RULED_LINES_OVERRIDE;
+  if (current.epubAutoFitLineSpacing != global.epubAutoFitLineSpacing) mask |= AUTO_FIT_LINE_SPACING_OVERRIDE;
   return mask;
 }
 
@@ -100,6 +101,7 @@ void applyReaderSettingsOverrides(ReaderSettingsSnapshot& target, const ReaderSe
   if (mask & TEXT_DARKNESS_OVERRIDE) target.textDarkness = book.textDarkness;
   if (mask & TWO_TONE_TEXT_AA_OVERRIDE) target.twoToneTextAA = book.twoToneTextAA;
   if (mask & RULED_LINES_OVERRIDE) target.ruledLines = book.ruledLines;
+  if (mask & AUTO_FIT_LINE_SPACING_OVERRIDE) target.epubAutoFitLineSpacing = book.epubAutoFitLineSpacing;
 }
 
 bool readReaderSettingsSnapshot(FsFile& file, ReaderSettingsSnapshot& out, const bool includesWordSpacing,
@@ -197,7 +199,8 @@ BookReaderSettingsData parseBookReaderSettingsFile(FsFile& file, const ReaderSet
       version != PRE_TEXT_DARKNESS_READER_SETTINGS_FILE_VERSION &&
       version != PRE_TWO_TONE_AA_READER_SETTINGS_FILE_VERSION &&
       version != PRE_RULED_LINES_READER_SETTINGS_FILE_VERSION &&
-      version != PRE_WORD_HOLD_ACTION_READER_SETTINGS_FILE_VERSION && version != READER_SETTINGS_FILE_VERSION) {
+      version != PRE_WORD_HOLD_ACTION_READER_SETTINGS_FILE_VERSION &&
+      version != PRE_AUTO_FIT_READER_SETTINGS_FILE_VERSION && version != READER_SETTINGS_FILE_VERSION) {
     file.close();
     LOG_DBG("ERS", "Reader settings version mismatch, using defaults");
     return data;
@@ -221,6 +224,8 @@ BookReaderSettingsData parseBookReaderSettingsFile(FsFile& file, const ReaderSet
   snapshot.textDarkness = data.readerSettings.textDarkness;
   snapshot.twoToneTextAA = data.readerSettings.twoToneTextAA;
   snapshot.ruledLines = data.readerSettings.ruledLines;
+  // Books saved before Auto-Fit Line Spacing existed inherit the current global setting.
+  snapshot.epubAutoFitLineSpacing = data.readerSettings.epubAutoFitLineSpacing;
   bool ok = readU8(file, flags) && readU16(file, seconds);
   if (ok) {
     ok = readU8(file, renderMode);
@@ -271,8 +276,11 @@ BookReaderSettingsData parseBookReaderSettingsFile(FsFile& file, const ReaderSet
   // Unlike the other trailing fields above, an out-of-range byte here doesn't fail the whole
   // parse -- it just leaves data.wordHoldAction at its already-defaulted "use global" sentinel.
   uint8_t wordHoldAction = 3;  // Mirrors CrossPointSettings::WORD_HOLD_USE_GLOBAL.
-  if (ok && version >= READER_SETTINGS_FILE_VERSION) {
+  if (ok && version >= PRE_AUTO_FIT_READER_SETTINGS_FILE_VERSION) {
     ok = readU8(file, wordHoldAction);
+  }
+  if (ok && version >= READER_SETTINGS_FILE_VERSION) {
+    ok = readU8(file, snapshot.epubAutoFitLineSpacing) && snapshot.epubAutoFitLineSpacing <= 1;
   }
   file.close();
   if (!ok) {
@@ -314,6 +322,10 @@ BookReaderSettingsData parseBookReaderSettingsFile(FsFile& file, const ReaderSet
     if (version < PRE_WORD_HOLD_ACTION_READER_SETTINGS_FILE_VERSION) {
       data.readerSettingsOverrideMask &= ~RULED_LINES_OVERRIDE;
     }
+    // Files older than v18 never stored an auto-fit-line-spacing choice either.
+    if (version < READER_SETTINGS_FILE_VERSION) {
+      data.readerSettingsOverrideMask &= ~AUTO_FIT_LINE_SPACING_OVERRIDE;
+    }
     data.hasCustomReaderSettings = data.readerSettingsOverrideMask != 0;
     applyReaderSettingsOverrides(data.readerSettings, snapshot, data.readerSettingsOverrideMask);
   }
@@ -348,11 +360,13 @@ bool writeBookReaderSettingsFile(FsFile& file, const BookReaderSettingsData& dat
   const uint16_t clampedSeconds = clampAutoPageTurnIntervalSeconds(data.autoPageTurnSeconds);
   ReaderSettingsSnapshot normalizedReaderSettings = data.readerSettings;
   normalizedReaderSettings.epubRenderMode = normalizeRenderModeRaw(data.renderMode);
-  // Keep version 16 readable by older firmware when the book has no long-press override: only
-  // bump to 17 (and append the trailing byte) when there's actually an override to carry.
+  // Keep the existing file version for books that do not use the new override: only bump to the
+  // next version (and append its trailing byte) when there's actually an override to carry.
   const bool hasWordHoldOverride = data.wordHoldAction <= 2;  // 2 mirrors WORD_HOLD_ASK.
-  const uint8_t version =
-      hasWordHoldOverride ? READER_SETTINGS_FILE_VERSION : PRE_WORD_HOLD_ACTION_READER_SETTINGS_FILE_VERSION;
+  const bool hasAutoFitOverride = (data.readerSettingsOverrideMask & AUTO_FIT_LINE_SPACING_OVERRIDE) != 0;
+  const uint8_t version = hasAutoFitOverride    ? READER_SETTINGS_FILE_VERSION
+                          : hasWordHoldOverride ? PRE_AUTO_FIT_READER_SETTINGS_FILE_VERSION
+                                                : PRE_WORD_HOLD_ACTION_READER_SETTINGS_FILE_VERSION;
   const bool ok = writeU8(file, version) && writeU8(file, flags) &&
                   writeU16(file, clampedSeconds) && writeU8(file, normalizeRenderModeRaw(data.renderMode)) &&
                   writeReaderSettingsSnapshot(file, normalizedReaderSettings) &&
@@ -365,7 +379,9 @@ bool writeBookReaderSettingsFile(FsFile& file, const BookReaderSettingsData& dat
                   writeU8(file, std::min<uint8_t>(normalizedReaderSettings.textDarkness, 2)) &&
                   writeU8(file, normalizedReaderSettings.twoToneTextAA ? 1 : 0) &&
                   writeU8(file, std::min<uint8_t>(normalizedReaderSettings.ruledLines, 3)) &&
-                  (!hasWordHoldOverride || writeU8(file, data.wordHoldAction));
+                  (!(hasWordHoldOverride || hasAutoFitOverride) ||
+                   writeU8(file, hasWordHoldOverride ? data.wordHoldAction : 3)) &&
+                  (!hasAutoFitOverride || writeU8(file, normalizedReaderSettings.epubAutoFitLineSpacing != 0));
   const bool synced = ok && file.sync();
   const bool closed = file.close();
   if (!synced || !closed) {
