@@ -17,6 +17,7 @@
 #include "activities/util/BmpViewerActivity.h"
 #include "activities/util/FullScreenMessageActivity.h"
 #include "components/UITheme.h"
+#include "util/ReaderBootGuard.h"
 
 bool ReaderActivity::isXtcFile(const std::string& path) { return FsHelpers::hasXtcExtension(path); }
 
@@ -66,16 +67,23 @@ ReaderActivity::EpubOpenResult ReaderActivity::loadEpub(const std::string& path)
     // The popup replaces the restored Quick Resume frame, so the reader must clean it.
     allowFastInitialRefresh = false;
     openingFeedback.showIndexing(renderer);
+  } else if (openingFeedback.showCachedEpubLoading(renderer)) {
+    allowFastInitialRefresh = false;
   }
   // Lend the framebuffer's 48 KB for every EPUB load: even a cached book may
   // rebuild stale/missing CSS and need miniz's ~43 KB streaming workspace. The
   // panel keeps showing its last image, and the next activity redraws fully.
   GfxRenderer::FrameBufferLoan loan(renderer);
-  const bool loaded = epub->load(
-      true, result.readerSettings.hasSafeModeOverride || result.readerSettings.readerSettings.embeddedStyle == 0,
-      Epub::XLocationLoadMode::Immediate, true, /*retryLostToc=*/true, /*prewarmSpineStats=*/true);
+  const bool loaded =
+      epub->load(true, !EpubReaderActivity::needsBookCss(result.readerSettings), Epub::XLocationLoadMode::Immediate,
+                 true, /*retryLostToc=*/true, /*prewarmSpineStats=*/true);
   if (loaded) epub->ensureOptimizerImageIndex();
   loan.end();
+  // A normal metadata hit may already be close to the first page. Reserve
+  // late feedback for slow opens, leaving a rebuild free to show Indexing.
+  if (loaded && !uncached && openingFeedback.showSlowCachedEpubLoading(renderer)) {
+    allowFastInitialRefresh = false;
+  }
   // The reader applies its settings on entry; failed opens return to the original UI.
   renderer.setOrientation(previousOrientation);
   if (loaded) {
@@ -214,13 +222,16 @@ void ReaderActivity::onEnter() {
     }
     onGoToTxtReader(std::move(txt));
   } else {
-    // A slow cache lookup should not refresh the panel just before Indexing or the saved page.
+    // Prefer one opening notice: Loading for slow cached work, Indexing for rebuilds.
 #ifdef SIMULATOR
     const bool usablePsram = ESP.getPsramSize() > 0;
 #else
     const bool usablePsram = psramHeapAvailable();
 #endif
-    openingFeedback.start(usablePsram ? ReaderOpeningNotice::DelayedIndexing : ReaderOpeningNotice::IndexingOnly);
+    // A cached wake already has a readable Quick Resume frame. Keep real
+    // indexing feedback available if the saved layout cannot be reused.
+    openingFeedback.start(usablePsram ? ReaderOpeningNotice::DelayedIndexing : ReaderOpeningNotice::IndexingOnly,
+                          notice == ReaderOpeningNotice::Disabled);
 #if LOG_LEVEL >= 2
     const auto epubOpenStarted = millis();
 #endif
@@ -235,4 +246,9 @@ void ReaderActivity::onEnter() {
   }
 }
 
-void ReaderActivity::onGoBack() { finish(); }
+void ReaderActivity::onGoBack() {
+  // A failed automatic resume never reaches reader entry. Persist the cleared
+  // path so Home and sleep don't reuse a book that could not be opened.
+  if (ReaderBootGuard::armed() && APP_STATE.openEpubPath.empty()) APP_STATE.saveToFile();
+  finish();
+}

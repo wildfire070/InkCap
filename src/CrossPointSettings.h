@@ -12,6 +12,7 @@
 
 #include "ReaderFontSizeStep.h"
 #include "TiltSensitivity.h"
+#include "util/ButtonPressTiming.h"
 #include "util/DarkModeSchedule.h"
 #include "util/ReaderStatusBarConfig.h"
 
@@ -157,6 +158,9 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
     SIDE_BUTTON_LAYOUT_COUNT
   };
 
+  // Keep these stored values compatible with the original direction editor.
+  enum PAGE_TURN_PREFERENCE : uint8_t { PAGE_DIRECTION_PREVIOUS = 1, PAGE_DIRECTION_NEXT = 2 };
+
   enum FRONT_BUTTON_ORIENTATION_AWARE {
     FRONT_ORIENTATION_AWARE_OFF = 0,
     FRONT_ORIENTATION_AWARE_NAV_BUTTONS = 1,
@@ -178,6 +182,8 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
     TWO_FINGER_SWIPE_HOME_READER,
     TWO_FINGER_SWIPE_SELECT_CHAPTER,
     TWO_FINGER_SWIPE_TOGGLE_PAGE_TURN_GESTURES,
+    TWO_FINGER_SWIPE_ROTATE_CCW,
+    TWO_FINGER_SWIPE_ROTATE_CW,
     TWO_FINGER_SWIPE_ACTION_COUNT,
   };
 
@@ -300,6 +306,8 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
     SELECT_CHAPTER = 38,
     ROTATE_FLIP = 39,
     TOGGLE_PAGE_TURN_GESTURES = 40,
+    ROTATE_CCW = 41,
+    ROTATE_CW = 42,
     SHORT_PWRBTN_COUNT
   };
 
@@ -344,6 +352,8 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
     CHORD_SELECT_CHAPTER = 34,
     CHORD_ROTATE_FLIP = 35,
     CHORD_TOGGLE_PAGE_TURN_GESTURES = 36,
+    CHORD_ROTATE_CCW = 37,
+    CHORD_ROTATE_CW = 38,
     POWER_CHORD_ACTION_COUNT
   };
 
@@ -441,6 +451,8 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
     LONG_MENU_SELECT_CHAPTER = 27,
     LONG_MENU_ROTATE_FLIP = 28,
     LONG_MENU_TOGGLE_PAGE_TURN_GESTURES = 29,
+    LONG_MENU_ROTATE_CCW = 30,
+    LONG_MENU_ROTATE_CW = 31,
     LONG_PRESS_MENU_ACTION_COUNT
   };
 
@@ -573,6 +585,7 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   uint8_t shortPwrBtn = IGNORE;
   // Long power button action behaviour
   uint8_t longPwrBtn = SLEEP;
+  uint8_t doublePwrBtn = IGNORE;
   // Power + Up shortcut action. Disabled by default so the established
   // Power + Down screenshot chord remains screenshot-only.
   uint8_t powerChordAction = CHORD_DISABLED;
@@ -596,9 +609,16 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   uint8_t frontButtonOrientationAware = FRONT_ORIENTATION_AWARE_OFF;
   uint8_t menuNavigation = MENU_NAV_DIRECTIONAL;
   uint8_t sideButtonOrientationAware = 0;
+  // Used only to order existing page-turn bindings when rotating the display.
+  uint8_t pageTurnLeft = PAGE_DIRECTION_PREVIOUS;
+  uint8_t pageTurnRight = PAGE_DIRECTION_NEXT;
+  uint8_t pageTurnUp = PAGE_DIRECTION_PREVIOUS;
+  uint8_t pageTurnDown = PAGE_DIRECTION_NEXT;
   // Legacy shared side-button long action, retained for migration only.
   uint8_t sideButtonLongPress = SIDE_LONG_CHAPTER_SKIP;
   uint8_t sideButtonUpShort = PREVIOUS_PAGE;
+  uint8_t sideButtonUpDouble = IGNORE;
+  uint8_t sideButtonDownDouble = IGNORE;
   uint8_t sideButtonUpLong = SIDE_PREVIOUS_CHAPTER;
   uint8_t sideButtonDownShort = PAGE_TURN;
   uint8_t sideButtonDownLong = SIDE_NEXT_CHAPTER;
@@ -627,6 +647,7 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   uint8_t sdFontSizeRange = SD_FONT_RANGE_TINY;
   uint8_t lineSpacing = NORMAL;  // migration only; new saves use lineHeightPercent
   uint8_t lineHeightPercent = 100;
+  uint8_t epubAutoFitLineSpacing = 0;
   uint8_t wordSpacing = 0;
   uint8_t characterSpacing = 5;  // 0..10 represents -5..+5; each step is half a pixel.
   uint8_t paragraphAlignment = BOOK_STYLE;
@@ -820,7 +841,10 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
 
   ~CrossPointSettings() = default;
 
-  static constexpr uint16_t POWER_BUTTON_LONG_PRESS_MS = 400;
+  // Zero preserves the original threshold for each input. Power wake timing is independent.
+  uint16_t longPressDurationMs = 0;
+  uint16_t doublePressThresholdMs = 0;
+  static constexpr uint16_t POWER_BUTTON_LONG_PRESS_MS = ButtonPressTiming::POWER_LONG_MS;
   static constexpr uint16_t POWER_BUTTON_WAKE_SHORT_MS = 10;
   static constexpr uint16_t POWER_BUTTON_WAKE_LONG_MS = POWER_BUTTON_LONG_PRESS_MS;
   static constexpr uint8_t MIN_SLEEP_TIMEOUT_MINUTES = 1;
@@ -875,7 +899,21 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   void* sdFontResolverCtx = nullptr;
 
   uint16_t getPowerButtonDuration() const { return getPowerButtonWakeDuration(); }
-  uint16_t getPowerButtonLongPressDuration() const { return POWER_BUTTON_LONG_PRESS_MS; }
+  uint16_t getPowerButtonLongPressDuration() const {
+    return ButtonPressTiming::LONG.effective(longPressDurationMs, POWER_BUTTON_LONG_PRESS_MS);
+  }
+  uint16_t getReaderButtonLongPressDuration() const {
+    return ButtonPressTiming::LONG.effective(longPressDurationMs, ButtonPressTiming::READER_LONG_MS);
+  }
+  uint16_t getReaderBackLongPressDuration() const {
+    return ButtonPressTiming::LONG.effective(longPressDurationMs, ButtonPressTiming::BACK_LONG_MS);
+  }
+  uint16_t getDoublePressThreshold() const {
+    return ButtonPressTiming::DOUBLE.effective(doublePressThresholdMs, ButtonPressTiming::DOUBLE_MS);
+  }
+  uint16_t getHomeDoubleTapThreshold() const {
+    return ButtonPressTiming::DOUBLE.effective(doublePressThresholdMs, ButtonPressTiming::HOME_DOUBLE_MS);
+  }
   static uint8_t getActiveReaderFontSizeCount();
   static uint8_t getStoredReaderFontSize(FONT_SIZE size);
   static uint8_t getReaderFontPointSize(FONT_SIZE size);

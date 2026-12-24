@@ -322,8 +322,12 @@ TEST_F(EpubGrayscaleTest, PlanePathsProduceIdenticalBytesAndRestoreBw) {
         if (path == 1) fakeheap::external.failOnAttempt = 1;
         if (path == 2) fakeheap::external.failOnAttempt = 2;
         int w = r.getScreenWidth() - 7, h = r.getScreenHeight() - 11;
-        Storage.put("one_gray_v4.pxc", cache(w, h));
-        Storage.put("two_gray_v4.pxc", cache(21, 23));
+        // The real cache path depends on PSRAM availability for a .jpg source (see
+        // ImageBlock.cpp's getCachePath()), which this loop's own fakeheap::reset() above
+        // toggles per path. Seed under whatever path the production code will actually
+        // look up, not a fixed literal.
+        Storage.put(getCachePath("one.jpg", true), cache(w, h));
+        Storage.put(getCachePath("two.jpg", true), cache(21, 23));
         ImageBlock one("one.jpg", "", w, h), two("two.jpg", "", 21, 23);
         Page page;
         page.images = {{&one, -3, 2}, {&two, 9, 83}};

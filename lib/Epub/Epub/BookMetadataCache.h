@@ -13,6 +13,8 @@
 #include "EpubCancellation.h"
 #include "TocSpineMemo.h"
 
+struct ZipDirectoryCache;
+
 class BookMetadataCache {
  public:
   struct BookMetadata {
@@ -100,6 +102,15 @@ class BookMetadataCache {
   Arena spineHrefIndexArena;
   ArenaVector<SpineHrefIndexEntry> spineHrefIndex;
   TocSpineMemo tocSpineMemo;
+  // For short spines remember only the prefix actually visited by the TOC.
+  // A hash match is always verified against the full path on disk.
+  struct SpineHint {
+    uint32_t hash;
+    uint32_t offset;
+  };
+  std::unique_ptr<SpineHint[]> spineHints;
+  uint16_t hintedSpines = 0;
+  uint32_t nextSpineOffset = 0;
   bool useSpineHrefIndex = false;
   bool lowMemoryFailure = false;
   bool buildIoFailure = false;
@@ -116,9 +127,10 @@ class BookMetadataCache {
     return hash;
   }
 
+  int16_t findShortSpine(const std::string& href);
   bool readEntryBounds(bool spineEntry, int index, size_t& start, size_t& end, bool& ioFailure);
   void invalidateReadCache(bool discardCache);
-  void cacheSpineCumulativeSizes();
+  void cacheSpineCumulativeSizes(bool (*interrupted)() = nullptr);
 
  public:
   BookMetadata coreMetadata;
@@ -147,7 +159,7 @@ class BookMetadataCache {
 
   // Post-processing to update mappings and sizes
   bool buildBookBin(const std::string& epubPath, const BookMetadata& metadata,
-                    const EpubCancellation* cancellation = nullptr);
+                    const EpubCancellation* cancellation = nullptr, ZipDirectoryCache* directory = nullptr);
 
   // Cheap check (no parsing) for whether a metadata cache exists at cachePath.
   // Lets callers predict a fast cached open without doing the full load().
@@ -155,6 +167,11 @@ class BookMetadataCache {
 
   // Reading phase (read mode)
   bool load();
+  void warmSpineSizes(bool (*interrupted)()) {
+    if (!loaded || cumulativeSizes) return;
+    cacheCumulativeSizes = true;
+    cacheSpineCumulativeSizes(interrupted);
+  }
   bool failedForLowMemory() const { return lowMemoryFailure; }
   SpineEntry getSpineEntry(int index);
   size_t getSpineCumulativeSize(int index);

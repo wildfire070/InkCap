@@ -101,6 +101,7 @@ add_subdirectory(firmware_board_tag)
 add_subdirectory(ota_staging_guard)
 add_subdirectory(font_cache_manager)
 add_subdirectory(reader_drawer_model)
+add_subdirectory(lyra_carousel_layout)
 add_subdirectory(stable_page_navigation)
 add_subdirectory(xtc_navigation)
 add_subdirectory(touch_reader_preview)
@@ -201,6 +202,8 @@ add_test(NAME OptimizerCacheSeedRegression
   COMMAND ${Python3_EXECUTABLE} ${REPO_ROOT}/test/scripts/test_optimizer_cache_seed.py)
 add_test(NAME WifiAutoConnectRegression
   COMMAND ${Python3_EXECUTABLE} ${REPO_ROOT}/test/scripts/test_wifi_auto_connect.py)
+add_test(NAME WifiScanRetryRegression
+  COMMAND ${Python3_EXECUTABLE} ${REPO_ROOT}/test/scripts/test_wifi_scan_retry.py)
 add_subdirectory(book_loading_feedback)
 add_subdirectory(otf_fonts)
 add_subdirectory(asset_catalog)
@@ -257,8 +260,11 @@ add_test(NAME SharedBuiltinFontTables
 add_subdirectory(gif_support)
 add_subdirectory(clipping_sync)
 add_subdirectory(progress_slots)
+add_subdirectory(epub_display_progress)
 add_test(NAME PiccoDisplayIdleRegression
   COMMAND ${Python3_EXECUTABLE} ${REPO_ROOT}/test/scripts/test_picco_display_idle.py)
+add_test(NAME SunlightFadingBootRegression
+  COMMAND ${Python3_EXECUTABLE} ${REPO_ROOT}/test/scripts/test_sunlight_fading_boot.py)
 add_test(NAME PluginNetworkBootRegression
   COMMAND ${Python3_EXECUTABLE} ${REPO_ROOT}/test/scripts/test_plugin_network_boot.py)
 FetchContent_GetProperties(arduinojson)

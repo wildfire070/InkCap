@@ -113,3 +113,4 @@ TEST_F(CrossPointStateTest, RestoresCompleteLegacyTemporaryStateOnBoot) {
   EXPECT_TRUE(Storage.exists(STATE_PATH));
   EXPECT_FALSE(Storage.exists((std::string(STATE_PATH) + ".tmp").c_str()));
 }
+

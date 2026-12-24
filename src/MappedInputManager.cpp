@@ -17,6 +17,7 @@
 #include "components/TouchRegistry.h"
 #endif
 #include "components/UITheme.h"
+#include "util/PageTurnDirections.h"
 #ifdef SIMULATOR
 #include "simulator/SimulatorHomeKeyInput.h"
 #endif
@@ -45,15 +46,26 @@ bool shouldSwapMenuFrontButtons(const GfxRenderer::Orientation orientation) {
   return orientation == GfxRenderer::LandscapeCounterClockwise || orientation == GfxRenderer::PortraitInverted;
 }
 
-bool shouldSwapReaderSideButtons(const bool readerMode) {
-  return readerMode && SETTINGS.sideButtonOrientationAware && SETTINGS.orientation != CrossPointSettings::PORTRAIT;
+bool shouldSwapSideButtonsForLayout(const GfxRenderer::Orientation orientation, const bool oppositeEdges) {
+  return orientation == GfxRenderer::PortraitInverted ||
+         orientation == (oppositeEdges ? GfxRenderer::LandscapeCounterClockwise : GfxRenderer::LandscapeClockwise);
 }
 
-bool shouldSwapReaderFrontNavButtons(const CrossPointSettings::FRONT_BUTTON_ORIENTATION_AWARE orientationMode) {
+bool shouldSwapReaderSideButtons(const bool readerMode, const HalGPIO& gpio) {
+  if (!readerMode || !SETTINGS.sideButtonOrientationAware) return false;
+  const auto orientation = static_cast<GfxRenderer::Orientation>(SETTINGS.orientation);
+  if (deviceSupportsPageTurnDirections(gpio)) {
+    return shouldSwapSideButtonsForLayout(orientation, deviceUsesHorizontalSideButtonsForMenus(gpio));
+  }
+  return orientation != GfxRenderer::Portrait;
+}
+
+bool shouldSwapReaderFrontNavButtons(const CrossPointSettings::FRONT_BUTTON_ORIENTATION_AWARE orientationMode,
+                                     const HalGPIO& gpio) {
   if (orientationMode == CrossPointSettings::FRONT_ORIENTATION_AWARE_OFF) {
     return false;
   }
-  return SETTINGS.orientation == CrossPointSettings::LANDSCAPE_CW ||
+  return (!deviceSupportsPageTurnDirections(gpio) && SETTINGS.orientation == CrossPointSettings::LANDSCAPE_CW) ||
          SETTINGS.orientation == CrossPointSettings::LANDSCAPE_CCW ||
          (orientationMode == CrossPointSettings::FRONT_ORIENTATION_AWARE_NAV_BUTTONS &&
           SETTINGS.orientation == CrossPointSettings::INVERTED);
@@ -75,7 +87,8 @@ ButtonIndex invertFrontButtonPosition(const ButtonIndex button) {
 }
 
 ButtonIndex mapFrontButtonForReaderOrientation(const ButtonIndex button, const ButtonIndex leftButton,
-                                               const ButtonIndex rightButton, const bool readerMode) {
+                                               const ButtonIndex rightButton, const bool readerMode,
+                                               const HalGPIO& gpio) {
   if (!readerMode) {
     return button;
   }
@@ -88,7 +101,7 @@ ButtonIndex mapFrontButtonForReaderOrientation(const ButtonIndex button, const B
     return invertFrontButtonPosition(button);
   }
 
-  if (shouldSwapReaderFrontNavButtons(orientationMode)) {
+  if (shouldSwapReaderFrontNavButtons(orientationMode, gpio)) {
     if (button == leftButton) {
       return rightButton;
     }
@@ -100,8 +113,8 @@ ButtonIndex mapFrontButtonForReaderOrientation(const ButtonIndex button, const B
   return button;
 }
 
-ButtonIndex mapSideButtonForReaderOrientation(const ButtonIndex button, const bool readerMode) {
-  if (!shouldSwapReaderSideButtons(readerMode)) {
+ButtonIndex mapSideButtonForReaderOrientation(const ButtonIndex button, const bool readerMode, const HalGPIO& gpio) {
+  if (!shouldSwapReaderSideButtons(readerMode, gpio)) {
     return button;
   }
   if (button == HalGPIO::BTN_UP) {
@@ -125,6 +138,7 @@ void MappedInputManager::setMenuMode(const bool enabled) {
 }
 
 void MappedInputManager::update() const {
+  powerDoublePressActive = powerReleaseDeferred = powerReleaseReplayed = false;
   gpio.update();
   expireReleaseSuppressions();
   for (const auto button : {HalGPIO::BTN_BACK, HalGPIO::BTN_CONFIRM, HalGPIO::BTN_LEFT, HalGPIO::BTN_RIGHT}) {
@@ -199,21 +213,31 @@ MappedInputManager::Button MappedInputManager::sliderIncreaseButton() const {
   return horizontal ? Button::Down : Button::Up;
 }
 
+MappedInputManager::Button MappedInputManager::frontSliderIncreaseButton() const {
+  const auto orientation = static_cast<GfxRenderer::Orientation>(menuOrientation());
+  const bool clockwise = orientation == GfxRenderer::LandscapeClockwise;
+  if (!clockwise && orientation != GfxRenderer::LandscapeCounterClockwise) return Button::Right;
+
+  // Front hint slots are in portrait hardware order. That order runs down
+  // the screen in CW and up in CCW; compare actual assignments after remaps.
+  const auto left = mappedFrontButtonFor(Button::Left);
+  const auto right = mappedFrontButtonFor(Button::Right);
+  if (left > HalGPIO::BTN_RIGHT || right > HalGPIO::BTN_RIGHT || left == right) return Button::Right;
+  return (clockwise ? left < right : left > right) ? Button::Left : Button::Right;
+}
+
 uint8_t MappedInputManager::mappedSideButtonFor(const Button button) const {
   const ButtonIndex physical = button == Button::Up ? HalGPIO::BTN_UP : HalGPIO::BTN_DOWN;
   const uint8_t context = navigationContext.load(std::memory_order_relaxed);
-  if (!(context & MENU_MODE)) return mapSideButtonForReaderOrientation(physical, readerMode);
+  if (!(context & MENU_MODE)) return mapSideButtonForReaderOrientation(physical, readerMode, gpio);
   const auto orientation = static_cast<GfxRenderer::Orientation>(context & (MENU_MODE - 1));
-  const bool swap =
-      orientation == GfxRenderer::PortraitInverted ||
-      orientation == (deviceUsesHorizontalSideButtonsForMenus(gpio) ? GfxRenderer::LandscapeCounterClockwise
-                                                                    : GfxRenderer::LandscapeClockwise);
+  const bool swap = shouldSwapSideButtonsForLayout(orientation, deviceUsesHorizontalSideButtonsForMenus(gpio));
   return swap ? (button == Button::Up ? HalGPIO::BTN_DOWN : HalGPIO::BTN_UP) : physical;
 }
 
 bool MappedInputManager::mapButton(const Button button, bool (HalGPIO::*fn)(uint8_t) const) const {
-  const ButtonIndex up = mapSideButtonForReaderOrientation(HalGPIO::BTN_UP, readerMode);
-  const ButtonIndex down = mapSideButtonForReaderOrientation(HalGPIO::BTN_DOWN, readerMode);
+  const ButtonIndex up = mapSideButtonForReaderOrientation(HalGPIO::BTN_UP, readerMode, gpio);
+  const ButtonIndex down = mapSideButtonForReaderOrientation(HalGPIO::BTN_DOWN, readerMode, gpio);
   const SideLayoutMap side = {
       SETTINGS.sideButtonUpShort == CrossPointSettings::PREVIOUS_PAGE ? up : kNoButton,
       SETTINGS.sideButtonDownShort == CrossPointSettings::PREVIOUS_PAGE ? down : kNoButton,
@@ -279,10 +303,10 @@ uint8_t MappedInputManager::mappedFrontButtonFor(const Button button) const {
         return kNoButton;
     }
   }
-  const ButtonIndex mappedBack = mapFrontButtonForReaderOrientation(btnBack, btnLeft, btnRight, readerMode);
-  const ButtonIndex mappedConfirm = mapFrontButtonForReaderOrientation(btnConfirm, btnLeft, btnRight, readerMode);
-  const ButtonIndex mappedLeft = mapFrontButtonForReaderOrientation(btnLeft, btnLeft, btnRight, readerMode);
-  const ButtonIndex mappedRight = mapFrontButtonForReaderOrientation(btnRight, btnLeft, btnRight, readerMode);
+  const ButtonIndex mappedBack = mapFrontButtonForReaderOrientation(btnBack, btnLeft, btnRight, readerMode, gpio);
+  const ButtonIndex mappedConfirm = mapFrontButtonForReaderOrientation(btnConfirm, btnLeft, btnRight, readerMode, gpio);
+  const ButtonIndex mappedLeft = mapFrontButtonForReaderOrientation(btnLeft, btnLeft, btnRight, readerMode, gpio);
+  const ButtonIndex mappedRight = mapFrontButtonForReaderOrientation(btnRight, btnLeft, btnRight, readerMode, gpio);
 
   switch (button) {
     case Button::Back:
@@ -300,16 +324,115 @@ uint8_t MappedInputManager::mappedFrontButtonFor(const Button button) const {
 
 bool MappedInputManager::shouldUsePowerAsConfirmFallback() const { return !readerMode || powerAsConfirmInReaderMode; }
 
-bool MappedInputManager::isSideButtonSwapActive() const { return mappedSideButtonFor(Button::Up) == HalGPIO::BTN_DOWN; }
-
-bool MappedInputManager::isFrontNavButtonSwapActive() const {
-  const uint8_t context = navigationContext.load(std::memory_order_relaxed);
-  if (context & MENU_MODE) {
-    return shouldSwapMenuFrontButtons(static_cast<GfxRenderer::Orientation>(context & (MENU_MODE - 1)));
+uint8_t MappedInputManager::readerNavigationLongAction(const Button button) const {
+  // Actions belong to the physical key assigned in portrait, not the
+  // rotated navigation direction. Short presses still use the active mapping.
+  if (button == Button::Up || button == Button::Down) {
+    return mappedSideButtonFor(button) == HalGPIO::BTN_UP ? SETTINGS.sideButtonUpLong : SETTINGS.sideButtonDownLong;
   }
-  return readerMode && shouldSwapReaderFrontNavButtons(static_cast<CrossPointSettings::FRONT_BUTTON_ORIENTATION_AWARE>(
-                           SETTINGS.frontButtonOrientationAware));
+  if (button != Button::Left && button != Button::Right) return CrossPointSettings::IGNORE;
+  // All Buttons can exchange the navigation pair with Back/Confirm when upside down.
+  // Keep existing behavior there rather than overriding their separate reader holds.
+  if (readerMode && SETTINGS.frontButtonOrientationAware == CrossPointSettings::FRONT_ORIENTATION_AWARE_ALL_BUTTONS &&
+      SETTINGS.orientation == CrossPointSettings::INVERTED) {
+    return button == Button::Left ? SETTINGS.frontButtonLeftLong : SETTINGS.frontButtonRightLong;
+  }
+  const bool useReaderMapping = readerMode && SETTINGS.readerFrontButtonsEnabled;
+  const ButtonIndex left = useReaderMapping ? SETTINGS.readerFrontButtonLeft : SETTINGS.frontButtonLeft;
+  const ButtonIndex right = useReaderMapping ? SETTINGS.readerFrontButtonRight : SETTINGS.frontButtonRight;
+  const auto physical = mappedFrontButtonFor(button);
+  if (physical != kNoButton && physical == left) return SETTINGS.frontButtonLeftLong;
+  if (physical != kNoButton && physical == right) return SETTINGS.frontButtonRightLong;
+  return CrossPointSettings::IGNORE;
 }
+
+uint8_t MappedInputManager::readerPageTurnAction(const Button button, const uint8_t originalAction) const {
+  namespace Directions = PageTurnDirections;
+  using enum Directions::Direction;
+  constexpr uint8_t previous = CrossPointSettings::PREVIOUS_PAGE;
+  constexpr uint8_t next = CrossPointSettings::PAGE_TURN;
+  const auto isOpposingPagePair = [](const uint8_t first, const uint8_t second) {
+    return (first == previous && second == next) || (first == next && second == previous);
+  };
+  if ((originalAction != previous && originalAction != next) || !readerMode ||
+      SETTINGS.orientation == CrossPointSettings::PORTRAIT ||
+      (navigationContext.load(std::memory_order_relaxed) & MENU_MODE) || !deviceSupportsPageTurnDirections(gpio)) {
+    return originalAction;
+  }
+
+  uint8_t physicalAssignment = originalAction;
+  Directions::Direction portrait;
+  if (button == Button::Up || button == Button::Down) {
+    if (!SETTINGS.sideButtonOrientationAware ||
+        !isOpposingPagePair(SETTINGS.sideButtonUpShort, SETTINGS.sideButtonDownShort)) {
+      return originalAction;
+    }
+    const bool first = mappedSideButtonFor(button) == HalGPIO::BTN_UP;
+    physicalAssignment = first ? SETTINGS.sideButtonUpShort : SETTINGS.sideButtonDownShort;
+    portrait = deviceUsesHorizontalSideButtonsForMenus(gpio) ? (first ? Left : Right) : (first ? Up : Down);
+  } else if (button == Button::Left || button == Button::Right) {
+    if (!deviceHasFrontButtons() ||
+        SETTINGS.frontButtonOrientationAware == CrossPointSettings::FRONT_ORIENTATION_AWARE_OFF) {
+      return originalAction;
+    }
+
+    const auto physicalLeft = mappedFrontButtonFor(Button::Left);
+    const auto physicalRight = mappedFrontButtonFor(Button::Right);
+    if (physicalLeft == physicalRight || physicalLeft > HalGPIO::BTN_RIGHT || physicalRight > HalGPIO::BTN_RIGHT) {
+      return originalAction;
+    }
+    const bool logicalLeft = button == Button::Left;
+    const auto physical = logicalLeft ? physicalLeft : physicalRight;
+    // The Xteink front keys are indexed in their physical portrait order.
+    portrait = logicalLeft == (physicalLeft < physicalRight) ? Left : Right;
+    const auto originalLeft =
+        SETTINGS.readerFrontButtonsEnabled ? SETTINGS.readerFrontButtonLeft : SETTINGS.frontButtonLeft;
+    const auto originalRight =
+        SETTINGS.readerFrontButtonsEnabled ? SETTINGS.readerFrontButtonRight : SETTINGS.frontButtonRight;
+    if (physical == originalLeft)
+      physicalAssignment = previous;
+    else if (physical == originalRight)
+      physicalAssignment = next;
+    // All Buttons can move the page controls into the Back/Confirm slots in
+    // inverted portrait. There is no physical page assignment to reuse there.
+  } else {
+    return originalAction;
+  }
+
+  static_assert(CrossPointSettings::PORTRAIT == static_cast<uint8_t>(Directions::Rotation::Portrait));
+  static_assert(CrossPointSettings::LANDSCAPE_CW == static_cast<uint8_t>(Directions::Rotation::Clockwise));
+  static_assert(CrossPointSettings::INVERTED == static_cast<uint8_t>(Directions::Rotation::Inverted));
+  static_assert(CrossPointSettings::LANDSCAPE_CCW == static_cast<uint8_t>(Directions::Rotation::CounterClockwise));
+  const auto direction = Directions::onScreen(portrait, static_cast<Directions::Rotation>(SETTINGS.orientation));
+  const auto preferenceFor = [](const Directions::Direction direction) -> uint8_t {
+    switch (direction) {
+      case Left:
+        return SETTINGS.pageTurnLeft;
+      case Right:
+        return SETTINGS.pageTurnRight;
+      case Up:
+        return SETTINGS.pageTurnUp;
+      case Down:
+        return SETTINGS.pageTurnDown;
+    }
+    return 0;
+  };
+  const auto preference = preferenceFor(direction);
+  const auto otherPreference = preferenceFor(Directions::opposite(direction));
+  // The preferences can only order a Previous/Next pair, never replace an
+  // assigned action. If they don't distinguish the two directions, don't flip.
+  if (preference != otherPreference) {
+    if (preference == CrossPointSettings::PAGE_DIRECTION_PREVIOUS &&
+        otherPreference == CrossPointSettings::PAGE_DIRECTION_NEXT)
+      return previous;
+    if (preference == CrossPointSettings::PAGE_DIRECTION_NEXT &&
+        otherPreference == CrossPointSettings::PAGE_DIRECTION_PREVIOUS)
+      return next;
+  }
+  return physicalAssignment;
+}
+
+bool MappedInputManager::isSideButtonSwapActive() const { return mappedSideButtonFor(Button::Up) == HalGPIO::BTN_DOWN; }
 
 bool MappedInputManager::shouldMirrorPowerAsConfirmHold() const {
   return shouldUsePowerAsConfirmFallback() &&
@@ -876,7 +999,7 @@ bool MappedInputManager::wasPressed(const Button button) const {
       return true;
     }
 
-    return shouldUsePowerAsConfirmFallback() &&
+    return !powerDoublePressActive && shouldUsePowerAsConfirmFallback() &&
            !isPowerButtonActionAvailableOutsideReader(
                static_cast<CrossPointSettings::SHORT_PWRBTN>(SETTINGS.shortPwrBtn)) &&
            gpio.wasPressed(HalGPIO::BTN_POWER);
@@ -934,7 +1057,8 @@ bool MappedInputManager::wasReleased(const Button button) const {
       return true;
     }
 
-    if (!shouldUsePowerAsConfirmFallback() || !gpio.wasReleased(HalGPIO::BTN_POWER)) {
+    if (!shouldUsePowerAsConfirmFallback() || powerReleaseDeferred ||
+        (!powerReleaseReplayed && !gpio.wasReleased(HalGPIO::BTN_POWER))) {
       return false;
     }
 
@@ -946,13 +1070,15 @@ bool MappedInputManager::wasReleased(const Button button) const {
       return false;
     }
 
-    const bool longPress = gpio.getHeldTime() >= SETTINGS.getPowerButtonLongPressDuration();
+    const bool longPress = getPowerHeldTime() >= SETTINGS.getPowerButtonLongPressDuration();
     const auto action = longPress ? static_cast<CrossPointSettings::SHORT_PWRBTN>(SETTINGS.longPwrBtn)
                                   : static_cast<CrossPointSettings::SHORT_PWRBTN>(SETTINGS.shortPwrBtn);
     return !isPowerButtonActionAvailableOutsideReader(action);
   }
 
   if (button == Button::Power) {
+    if (powerReleaseDeferred) return false;
+    if (powerReleaseReplayed) return true;
     const bool released = simulatedRelease || mapButton(button, &HalGPIO::wasReleased);
     if (!released) {
       // A release edge stays visible for one full input loop. Once that loop
@@ -1086,6 +1212,16 @@ uint32_t MappedInputManager::buttonSampleTime() const {
 #else
   return gpio.buttonSampleTime();
 #endif
+}
+
+unsigned long MappedInputManager::getPowerHeldTime() const {
+  if (powerReleaseReplayed) return 0;
+#ifdef SIMULATOR
+  const auto i = buttonIndex(Button::Power);
+  if (simulatorHeld[i]) return millis() - simulatorPressStart[i];
+  if (simulatorReleased[i]) return simulatorReleasedHeldTime[i];
+#endif
+  return gpio.getPowerButtonHeldTime();
 }
 
 unsigned long MappedInputManager::getHeldTime() const {

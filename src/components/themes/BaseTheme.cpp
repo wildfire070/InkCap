@@ -29,6 +29,7 @@
 #include "components/UIThemeTokens.h"
 #include "fontIds.h"
 #include "util/BatteryDiagnosticLog.h"
+#include "util/EpubDisplayProgress.h"
 
 // Internal constants
 namespace {
@@ -52,17 +53,30 @@ void BaseTheme::drawBatteryOutline(const GfxRenderer& renderer, int x, int y, in
   renderer.drawLine(x + battWidth - 1, y + 4, x + battWidth - 1, y + rectHeight - 5, foregroundBlack);
 }
 
-void BaseTheme::drawBatteryLightningBolt(const GfxRenderer& renderer, int boltX, int boltY,
-                                         const bool foregroundBlack) {
-  // Draw lightning bolt (white/inverted on black fill for visibility)
-  renderer.drawLine(boltX + 4, boltY + 0, boltX + 5, boltY + 0, foregroundBlack);
-  renderer.drawLine(boltX + 3, boltY + 1, boltX + 4, boltY + 1, foregroundBlack);
-  renderer.drawLine(boltX + 2, boltY + 2, boltX + 5, boltY + 2, foregroundBlack);
-  renderer.drawLine(boltX + 3, boltY + 3, boltX + 4, boltY + 3, foregroundBlack);
-  renderer.drawLine(boltX + 2, boltY + 4, boltX + 3, boltY + 4, foregroundBlack);
-  renderer.drawLine(boltX + 1, boltY + 5, boltX + 4, boltY + 5, foregroundBlack);
-  renderer.drawLine(boltX + 2, boltY + 6, boltX + 3, boltY + 6, foregroundBlack);
-  renderer.drawLine(boltX + 1, boltY + 7, boltX + 2, boltY + 7, foregroundBlack);
+void BaseTheme::drawBatteryLightningBolt(const GfxRenderer& renderer, Rect fill, const bool foregroundBlack) {
+  struct BoltRow {
+    uint8_t left;
+    uint8_t right;  // Inclusive.
+  };
+  constexpr int smallWidth = 7;
+  constexpr int smallHeight = 8;
+  constexpr int largeWidth = 8;
+  constexpr int largeHeight = 12;
+  // One angular shoulder and pointed ends read clearly at 1x.
+  static constexpr BoltRow smallBolt[smallHeight]{{5, 5}, {4, 5}, {3, 4}, {1, 4}, {0, 6}, {2, 5}, {1, 3}, {1, 1}};
+  if (fill.width < smallWidth || fill.height < smallHeight) return;
+  // Hand-drawn at native size to keep the diagonal edges and pointed tips.
+  static constexpr BoltRow largeBolt[largeHeight]{{6, 6}, {5, 6}, {4, 6}, {3, 5}, {2, 5}, {1, 7},
+                                                  {0, 6}, {2, 5}, {2, 4}, {1, 3}, {1, 2}, {1, 1}};
+  const bool useLargeBolt = fill.width >= largeWidth && fill.height >= largeHeight;
+  const auto* rows = useLargeBolt ? largeBolt : smallBolt;
+  const int width = useLargeBolt ? largeWidth : smallWidth;
+  const int height = useLargeBolt ? largeHeight : smallHeight;
+  const int x = fill.x + (fill.width - width + 1) / 2;
+  const int y = fill.y + (fill.height - height) / 2;
+  for (int row = 0; row < height; ++row) {
+    renderer.drawLine(x + rows[row].left, y + row, x + rows[row].right, y + row, foregroundBlack);
+  }
 }
 
 void BaseTheme::fillBatteryIcon(const GfxRenderer& renderer, Rect rect, uint16_t percentage,
@@ -71,8 +85,9 @@ void BaseTheme::fillBatteryIcon(const GfxRenderer& renderer, Rect rect, uint16_t
 
   if (charging) {
     // Solid fill when charging so lightning bolt is visible.
-    renderer.fillRect(rect.x + 2, rect.y + 2, rect.width - 5, rect.height - 4, foregroundBlack);
-    drawBatteryLightningBolt(renderer, rect.x + 4, rect.y + 2, !foregroundBlack);
+    const Rect fill{rect.x + 2, rect.y + 2, rect.width - 5, rect.height - 4};
+    renderer.fillRect(fill.x, fill.y, fill.width, fill.height, foregroundBlack);
+    drawBatteryLightningBolt(renderer, fill, !foregroundBlack);
   } else {
     if (percentage > 10) {
       renderer.fillRect(rect.x + 2, rect.y + 2, 3, rect.height - 4, foregroundBlack);
@@ -872,10 +887,10 @@ void BaseTheme::drawReaderStatusBar(const GfxRenderer& renderer, const ReaderSta
   const bool top = position == ReaderStatusBarPosition::Top;
   const bool foregroundBlack = !content.darkMode;
   const bool clockAvailable = halClock.isAvailable() || content.previewClock != nullptr;
-  const bool hasText = config.hasTextItems(clockAvailable) || (!top && content.autoTurnLabel != nullptr);
   const int progressHeight = config.progressBar != CrossPointSettings::HIDE_PROGRESS
                                  ? static_cast<int>((config.progressBarThickness + 1) * 2)
                                  : 0;
+  const bool hasText = config.hasTextItems(clockAvailable) || (!top && content.autoTurnLabel != nullptr);
   const int progressSpace = progressHeight > 0 ? progressHeight + metrics.progressBarMarginTop : 0;
   const int textHeight = hasText ? textLaneHeight : 0;
   const int totalHeight = readerStatusBarTotalHeight(position, hasText, progressSpace, textLaneHeight);
@@ -970,7 +985,10 @@ void BaseTheme::drawReaderStatusBar(const GfxRenderer& renderer, const ReaderSta
         return scratch;
       case ReaderStatusBarItem::BookProgressPercentage:
         if (!content.showProgress) return nullptr;
-        snprintf(scratch, len, "%.*f%%", static_cast<int>(config.percentageFormat), content.bookProgress);
+        snprintf(scratch, len, "%.*f%%", static_cast<int>(config.percentageFormat),
+                 content.capEpubBookProgress
+                     ? EpubDisplayProgress::percent(content.bookProgress, false, config.percentageFormat)
+                     : content.bookProgress);
         return scratch;
       case ReaderStatusBarItem::ChapterProgressPercentage:
         if (!content.showProgress || (content.chapterProgress < 0 && content.chapterPageCount <= 0)) return nullptr;
@@ -999,9 +1017,9 @@ void BaseTheme::drawReaderStatusBar(const GfxRenderer& renderer, const ReaderSta
     return value && value[0] ? std::min(maxWidth, renderer.getTextWidth(fontId, value)) : 0;
   };
   const auto drawItem = [&](const ReaderStatusBarItem item, const int x, const int allowedWidth,
-                            const bool alignRight) {
+                            const bool alignRight) -> int {
     if (item == ReaderStatusBarItem::Battery && batteryIcon) {
-      if (allowedWidth < metrics.batteryWidth) return;
+      if (allowedWidth < metrics.batteryWidth) return 0;
       char percent[8];
       snprintf(percent, sizeof(percent), "%u%%", static_cast<unsigned>(batteryPercentage));
       const bool showPercent = batteryPercent && allowedWidth >= metrics.batteryWidth + batteryPercentSpacing +
@@ -1018,11 +1036,11 @@ void BaseTheme::drawReaderStatusBar(const GfxRenderer& renderer, const ReaderSta
         drawBatteryLeft(renderer, Rect{x, textY, metrics.batteryWidth, metrics.batteryHeight}, batteryPercentage,
                         showPercent, foregroundBlack, fontId);
       }
-      return;
+      return metrics.batteryWidth + (showPercent ? batteryPercentSpacing + renderer.getTextWidth(fontId, percent) : 0);
     }
     char scratch[48];
     const char* value = itemText(item, scratch, sizeof(scratch));
-    if (!value || !value[0] || allowedWidth <= 0) return;
+    if (!value || !value[0] || allowedWidth <= 0) return 0;
     std::string clipped;
     int width = renderer.getTextWidth(fontId, value);
     if (width > allowedWidth) {
@@ -1035,6 +1053,7 @@ void BaseTheme::drawReaderStatusBar(const GfxRenderer& renderer, const ReaderSta
     if (item == ReaderStatusBarItem::Battery && clipped.empty() && !content.previewClock)
       BatteryDiagnosticLog::noteDisplayPercent(batteryPercentage, textY + renderer.getLineHeight(fontId));
 #endif
+    return width;
   };
 
   constexpr int itemGap = 8;
@@ -1100,14 +1119,28 @@ void BaseTheme::drawReaderStatusBar(const GfxRenderer& renderer, const ReaderSta
   for (unsigned i = ReaderStatusBarConfig::RIGHT_FIRST; i <= ReaderStatusBarConfig::RIGHT_THIRD; ++i) {
     widths[i] = measureItem(config.slots[i], available);
   }
-  fitReaderStatusBarSideWidths(widths, available, bookmarkReserve, itemGap);
-  const auto placement = layoutReaderStatusBarItems(leftEdge, rightEdge, widths, bookmarkReserve, itemGap);
-  for (unsigned i = ReaderStatusBarConfig::LEFT_FIRST; i <= ReaderStatusBarConfig::LEFT_THIRD; ++i) {
-    if (widths[i] > 0) drawItem(config.slots[i], placement.x[i], widths[i], false);
-  }
-  for (unsigned i = ReaderStatusBarConfig::RIGHT_FIRST; i <= ReaderStatusBarConfig::RIGHT_THIRD; ++i) {
-    if (widths[i] > 0) drawItem(config.slots[i], placement.x[i], widths[i], true);
-  }
+  const char* alignedGlyph = readerStatusBarSeparatorGlyph(config.alignedSeparator);
+  const int alignedGlyphWidth = alignedGlyph[0] ? renderer.getTextWidth(fontId, alignedGlyph) : 0;
+  fitReaderStatusBarSideWidths(widths, available, bookmarkReserve, itemGap, alignedGlyphWidth);
+  const auto placement =
+      layoutReaderStatusBarItems(leftEdge, rightEdge, widths, bookmarkReserve, itemGap, alignedGlyphWidth);
+  const auto drawSide = [&](const unsigned first, const unsigned last, const bool right) {
+    int previousEnd = -1;
+    for (unsigned i = first; i <= last; ++i) {
+      if (widths[i] <= 0) continue;
+      const int drawnWidth = drawItem(config.slots[i], placement.x[i], widths[i], right);
+      if (drawnWidth <= 0) continue;
+      const bool anchoredRight = right && (top || !batteryIcon || config.slots[i] != ReaderStatusBarItem::Battery);
+      const int x = placement.x[i] + (anchoredRight ? widths[i] - drawnWidth : 0);
+      if (alignedGlyphWidth > 0 && previousEnd >= 0 && x - previousEnd >= alignedGlyphWidth) {
+        renderer.drawText(fontId, previousEnd + (x - previousEnd - alignedGlyphWidth) / 2, textY, alignedGlyph,
+                          foregroundBlack);
+      }
+      previousEnd = x + drawnWidth;
+    }
+  };
+  drawSide(ReaderStatusBarConfig::LEFT_FIRST, ReaderStatusBarConfig::LEFT_THIRD, false);
+  drawSide(ReaderStatusBarConfig::RIGHT_FIRST, ReaderStatusBarConfig::RIGHT_THIRD, true);
 
   const int centerWidth = placement.centerRight - placement.centerLeft;
   const auto centerItem =

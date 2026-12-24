@@ -771,6 +771,9 @@ TEST(AbsoluteImageRaster, TextCoverageMatchesOverlayShadesInCompletePlanes) {
   fakeheap::reset(true);
   Storage.reset();
   RasterFont fixture(12);
+  // Compare shade encoding without intersecting glyphs: overlay masks
+  // accumulate coverage, whereas absolute planes paint in glyph order.
+  for (auto& glyph : fixture.glyphs) glyph.advanceX += 4 * 16;
   HalDisplay display;
   GfxRenderer renderer(display);
   renderer.begin();
@@ -1331,6 +1334,7 @@ TEST(EpubTextGrayscaleTest, CachedLinkedOrnamentUsesFullImageBounds) {
   fakeheap::reset(false);
   Page page;
   page.addFootnote("Notes", "#notes", 7);
+  page.fittedLineSpacingTenths = 1083;
   page.elements.push_back(
       std::make_unique<PageImage>(std::make_unique<ImageBlock>("mark.pxc", "mark.png", 18, 32), 5, 23, true, 7));
   HalFile file(std::make_shared<HostFileData>());
@@ -1338,6 +1342,7 @@ TEST(EpubTextGrayscaleTest, CachedLinkedOrnamentUsesFullImageBounds) {
   ASSERT_TRUE(file.seek(0));
   const auto loaded = Page::deserialize(file);
   ASSERT_TRUE(loaded);
+  EXPECT_EQ(loaded->fittedLineSpacingTenths, 1083);
   HalDisplay display;
   GfxRenderer renderer(display);
   const auto target = buildFootnoteLinkTargets(*loaded, loaded->footnotes, renderer, 0, 3, 4)[0];
@@ -1484,4 +1489,42 @@ TEST(EpubTextGrayscaleTest, PairedRendererPreservesScaledGlyphsAndTextDecoration
       EXPECT_EQ(display.bw, bw);
     }
   }
+}
+
+TEST(EpubTextGrayscaleTest, SmallCapsKeepsLightCoverageAndMonochromeFootprint) {
+  fakeheap::reset(true);
+  const uint8_t packed[] = {0, 0xc0, 0};  // A 3x3 glyph with only the center pixel solid.
+  constexpr EpdUnicodeInterval interval{'A', 'A', 0};
+  EpdGlyph glyph{};
+  glyph.width = glyph.height = 3;
+  glyph.advanceX = 48;
+  glyph.top = 3;
+  glyph.dataLength = sizeof(packed);
+  EpdFontData data{};
+  data.bitmap = packed;
+  data.glyph = &glyph;
+  data.intervals = &interval;
+  data.intervalCount = 1;
+  data.advanceY = 6;
+  data.ascender = 3;
+  data.is2Bit = true;
+  EpdFont font(&data);
+  HalDisplay display(80, 80);
+  GfxRenderer renderer(display);
+  renderer.begin();
+  renderer.insertFont(1, EpdFontFamily(&font));
+  const auto draw = [&](GfxRenderer::RenderMode mode, uint8_t background) {
+    renderer.setRenderMode(mode);
+    renderer.clearScreen(background);
+    renderer.drawText(1, 10, 14, "a", true, EpdFontFamily::SMALL_CAPS);
+  };
+  draw(GfxRenderer::BW, 0xff);
+  for (int y = 15; y < 18; ++y)
+    for (int x = 10; x < 13; ++x) EXPECT_EQ(renderer.isPixelBlack(x, y), x < 12 && y < 17) << x << ',' << y;
+  draw(GfxRenderer::GRAYSCALE_LSB, 0x00);
+  for (int y = 15; y < 18; ++y)
+    for (int x = 10; x < 13; ++x) EXPECT_TRUE(renderer.isPixelBlack(x, y)) << x << ',' << y;  // No dark-gray coverage.
+  draw(GfxRenderer::GRAYSCALE_MSB, 0x00);
+  for (int y = 15; y < 18; ++y)
+    for (int x = 10; x < 13; ++x) EXPECT_EQ(renderer.isPixelBlack(x, y), x >= 12 || y >= 17) << x << ',' << y;
 }

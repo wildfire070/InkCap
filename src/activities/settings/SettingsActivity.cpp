@@ -31,6 +31,7 @@
 #include "HyphenationManagerActivity.h"
 #include "activities/home/FileBrowserActivity.h"
 #include "util/PluginEvents.h"
+#include "util/SdDebugLog.h"
 #if CROSSINK_SCALABLE_FONTS
 #include "TtfRenderOptionsActivity.h"
 #endif
@@ -59,6 +60,7 @@
 #include "activities/util/KeyboardEntryActivity.h"
 #include "activities/util/OptionSelectionActivity.h"
 #include "components/CompactHeader.h"
+#include "components/SettingsHelpText.h"
 #include "components/TouchHeaderBackButton.h"
 #include "components/UITheme.h"
 #include "components/UIThemeTokens.h"
@@ -104,12 +106,21 @@ constexpr size_t controlsHomeButtonCount = 4;
 constexpr size_t controlsPowerMinCount = 2;
 constexpr size_t controlsPowerMaxCount = 3;
 constexpr size_t controlsFrontButtonCount = 7;
-constexpr size_t controlsSideButtonBaseCount = 7;
+constexpr size_t controlsSideButtonBaseCount = 9;
 
 void formatFrontlightScheduleTime(const uint16_t timeOfDay, char* const buf, const size_t len) {
   const FrontlightSchedule::TimeOfDay time = FrontlightSchedule::timeOfDayFromMinutes(timeOfDay);
   snprintf(buf, len, "%u:%02u %s", static_cast<unsigned>(time.hour12), static_cast<unsigned>(time.minute),
            I18N.get(time.isPm ? StrId::STR_PM : StrId::STR_AM));
+}
+
+bool isSettingsToggle(const SettingInfo& setting) {
+  return setting.type == SettingType::TOGGLE || setting.action == SettingAction::RecordDebugLog;
+}
+
+bool settingsToggleChecked(const SettingInfo& setting) {
+  if (setting.action == SettingAction::RecordDebugLog) return SdDebugLog::active();
+  return setting.valuePtr && SETTINGS.*(setting.valuePtr);
 }
 
 bool isDarkModeScheduleTime(const SettingInfo& setting) {
@@ -237,7 +248,35 @@ int drawSystemVersionFooter(const GfxRenderer& renderer, const ThemeMetrics& met
   return bottomLineY - lineHeight;
 }
 
+bool isButtonTimingSetting(const SettingInfo& setting) {
+  return setting.value16Ptr == &CrossPointSettings::longPressDurationMs ||
+         setting.value16Ptr == &CrossPointSettings::doublePressThresholdMs;
+}
+
+void formatButtonTiming(const ButtonPressTiming::Range range, int value, char* buffer, size_t length) {
+  if (range.normalize(value) == 0) {
+    snprintf(buffer, length, "%u ms (%s)", static_cast<unsigned>(range.primaryDefault), tr(STR_DEFAULT_VALUE));
+  } else {
+    snprintf(buffer, length, "%u ms", static_cast<unsigned>(value));
+  }
+}
+
+void formatLongPressTimingIndex(int index, char* buffer, size_t length) {
+  formatButtonTiming(ButtonPressTiming::LONG, ButtonPressTiming::LONG.value(index), buffer, length);
+}
+
+void formatDoublePressTimingIndex(int index, char* buffer, size_t length) {
+  formatButtonTiming(ButtonPressTiming::DOUBLE, ButtonPressTiming::DOUBLE.value(index), buffer, length);
+}
+
 std::string formatSettingValue(const SettingInfo& setting) {
+  if (isButtonTimingSetting(setting)) {
+    char value[64];
+    const auto range = setting.value16Ptr == &CrossPointSettings::longPressDurationMs ? ButtonPressTiming::LONG
+                                                                                      : ButtonPressTiming::DOUBLE;
+    formatButtonTiming(range, SETTINGS.*(setting.value16Ptr), value, sizeof(value));
+    return value;
+  }
   if (isDarkModeScheduleTime(setting)) {
     char valueBuffer[20];
     formatDarkModeScheduleTime((SETTINGS.*setting.valuePtr) * 30, valueBuffer, sizeof(valueBuffer));
@@ -351,6 +390,7 @@ void SettingsActivity::rebuildSettingsLists() {
   controlsHomeButtonSettings.clear();
   controlsFrontButtonSettings.clear();
   controlsSideButtonSettings.clear();
+  pageTurnDirectionsSettings.clear();
   controlsTapsGesturesSettings.clear();
   controlsTwoFingerSwipeSettings.clear();
   controlsEdgeGestureSettings.clear();
@@ -412,8 +452,10 @@ void SettingsActivity::rebuildSettingsLists() {
   controlsTapsGesturesSettings = buildControlsTapsGesturesSettingsList(allSettings);
   controlsTwoFingerSwipeSettings = buildControlsTwoFingerSwipeSettingsList(allSettings);
   controlsEdgeGestureSettings = buildControlsEdgeGestureSettingsList(allSettings);
-  const size_t expectedSideButtonCount =
-      controlsSideButtonBaseCount + (hasSideButtonChordSetting(allSettings) ? 1u : 0u);
+  const bool hasPageTurnDirections = deviceSupportsPageTurnDirections(gpio);
+  const size_t expectedSideButtonCount = controlsSideButtonBaseCount +
+                                         (hasPageTurnDirections && SETTINGS.sideButtonOrientationAware ? 1u : 0u) +
+                                         (hasSideButtonChordSetting(allSettings) ? 1u : 0u);
   const bool hasFrontButtons = deviceHasFrontButtons();
   // Capability is constant for a given target; keep both device paths.
   // cppcheck-suppress knownConditionTrueFalse
@@ -421,6 +463,7 @@ void SettingsActivity::rebuildSettingsLists() {
     controlsFrontButtonSettings = buildControlsFrontButtonSettingsList(allSettings);
   }
   controlsSideButtonSettings = buildControlsSideButtonSettingsList(allSettings);
+  if (hasPageTurnDirections) pageTurnDirectionsSettings = buildPageTurnDirectionsSettingsList(allSettings);
 
   // Front Buttons and Menu Navigation are both absent from touch-device menus.
   const size_t expectedControlsCount = controlsParentBaseCount + SLIDE_SWITCH_SETTINGS_COUNT +
@@ -431,8 +474,9 @@ void SettingsActivity::rebuildSettingsLists() {
                                        (hasSettingByName(allSettings, StrId::STR_TILT_NEXT_PAGE_ONLY) ? 1u : 0u) +
                                        (hasSettingByName(allSettings, StrId::STR_TILT_SENSITIVITY) ? 1u : 0u) +
                                        (hasSettingByName(allSettings, StrId::STR_NEXT_PAGE) ? 1u : 0u);
+  const size_t frontDirectionCount = hasPageTurnDirections && SETTINGS.frontButtonOrientationAware ? 1u : 0u;
   // cppcheck-suppress knownConditionTrueFalse
-  const size_t expectedFrontButtonCount = hasFrontButtons ? controlsFrontButtonCount : 0u;
+  const size_t expectedFrontButtonCount = hasFrontButtons ? controlsFrontButtonCount + frontDirectionCount : 0u;
   if (controlsSettings.size() != expectedControlsCount ||
       (gpio.hasHomeKey() && controlsHomeButtonSettings.size() != controlsHomeButtonCount) ||
       controlsPowerSettings.size() < controlsPowerMinCount || controlsPowerSettings.size() > controlsPowerMaxCount ||
@@ -495,6 +539,9 @@ void SettingsActivity::setCurrentSettingsForCategory() {
           break;
         case SettingAction::ControlsSideButtons:
           currentSettings = &controlsSideButtonSettings;
+          break;
+        case SettingAction::ControlsPageTurnDirections:
+          currentSettings = &pageTurnDirectionsSettings;
           break;
         case SettingAction::ControlsTapsGestures:
           currentSettings = &controlsTapsGesturesSettings;
@@ -564,6 +611,8 @@ StrId SettingsActivity::activeSubmenuTitleId() const {
       return StrId::STR_FRONT_BUTTONS;
     case SettingAction::ControlsSideButtons:
       return StrId::STR_SIDE_BUTTONS;
+    case SettingAction::ControlsPageTurnDirections:
+      return StrId::STR_PAGE_TURN_DIRECTIONS;
     case SettingAction::ControlsTapsGestures:
       return StrId::STR_TAPS_AND_GESTURES;
     case SettingAction::ControlsTwoFingerSwipe:
@@ -1179,6 +1228,32 @@ void SettingsActivity::applyUiSettingChange(uint8_t CrossPointSettings::* valueP
 }
 
 void SettingsActivity::loop() {
+#if FREEINK_DEVICE_EEGO_A4
+  // Run on the activity loop after the confirmation callback has returned.
+  if (eegoDisplayCalibrationPending) {
+    eegoDisplayCalibrationPending = false;
+    RenderLock lock(*this);
+    optionPopup.clear();
+    renderer.clearScreen();
+    GUI.drawPopup(renderer, tr(STR_EEGO_DISPLAY_CALIBRATING));
+#ifndef SIMULATOR
+    const auto vcom = display.calibrateVcom();
+#else
+    const uint8_t vcom = 0;  // A simulator cannot measure panel voltage.
+#endif
+    if (vcom) {
+      LOG_INF("SET", "EEGO display calibration saved: VCOM 0x%02X", static_cast<unsigned>(vcom));
+    } else {
+      LOG_ERR("SET", "EEGO display calibration failed; previous value kept");
+    }
+    static constexpr StrId options[] = {StrId::STR_OK};
+    optionPopup.show(vcom ? StrId::STR_EEGO_DISPLAY_CALIBRATION_SAVED : StrId::STR_EEGO_DISPLAY_CALIBRATION_FAILED,
+                     options, 1, 0, [this](int) { requestUpdate(); });
+    renderer.clearScreen();
+    requestUpdate();
+    return;
+  }
+#endif
 #if CROSSINK_SCALABLE_FONTS
   if (filenameFontSelectionPending) {
     filenameFontSelectionPending = false;
@@ -1493,6 +1568,10 @@ void SettingsActivity::toggleCurrentSetting() {
     openScreenMarginPicker(setting);
     return;
   }
+  if (isButtonTimingSetting(setting)) {
+    openButtonTimingPicker(setting);
+    return;
+  }
   if (setting.valuePtr == &CrossPointSettings::readingIdleTimeThresholdUnits) {
     openIdleTimeThresholdPicker();
     return;
@@ -1560,6 +1639,37 @@ void SettingsActivity::toggleCurrentSetting() {
     auto resultHandler = [this](const ActivityResult&) { SETTINGS.saveToFile(); };
 
     switch (setting.action) {
+      case SettingAction::RecordDebugLog: {
+        auto showError = [this]() {
+          std::optional<RenderLock> lock;
+          if (!RenderLock::heldByCurrentTask()) lock.emplace();
+          GUI.drawPopup(renderer, tr(STR_DEBUG_LOG_SD_ERROR));
+        };
+        if (SdDebugLog::active()) {
+          if (!SdDebugLog::stop()) showError();
+          requestUpdate();
+        } else {
+          static constexpr StrId choices[] = {StrId::STR_START, StrId::STR_CANCEL};
+          optionPopup.show(StrId::STR_RECORD_DEBUG_LOG_HELP, choices, 2, 1, [this, showError](int index) {
+            if (index == 0 && !SdDebugLog::start()) showError();
+            requestUpdate();
+          });
+          requestUpdate();
+        }
+        break;
+      }
+#if FREEINK_DEVICE_EEGO_A4
+      case SettingAction::EegoDisplayCalibration: {
+        static constexpr StrId options[] = {StrId::STR_CANCEL, StrId::STR_CONFIRM};
+        RenderLock lock(*this);
+        optionPopup.show(
+            StrId::STR_EEGO_DISPLAY_CALIBRATION, options, 2, 0,
+            [this](int choice) { eegoDisplayCalibrationPending = choice == 1; },
+            OptionPopup::Note("", tr(STR_EEGO_DISPLAY_CALIBRATION_HINT)));
+        requestUpdate();
+        return;
+      }
+#endif
       case SettingAction::ScreenCalibration: {
         auto activity = makeUniqueNoThrow<ScreenCalibrationActivity>(renderer, mappedInput);
         if (!activity) {
@@ -1573,22 +1683,6 @@ void SettingsActivity::toggleCurrentSetting() {
         });
         break;
       }
-      case SettingAction::CalibrateDisplay:
-        startActivityForResult(
-            std::make_unique<ConfirmationActivity>(renderer, mappedInput, tr(STR_CALIBRATE_DISPLAY),
-                                                   tr(STR_CALIBRATE_DISPLAY_CONFIRM)),
-            [this](const ActivityResult& result) {
-              if (!result.isCancelled) {
-#if FREEINK_DEVICE_EEGO_A4
-                RenderLock lock(*this);
-                GUI.drawPopup(renderer, tr(STR_CALIBRATING_DISPLAY));
-                const uint8_t vcom = display.calibrateVcom();
-                LOG_INF("SET", "EEGO A4 VCOM calibration complete: 0x%02X", vcom);
-#endif
-              }
-              requestUpdate();
-            });
-        break;
       case SettingAction::ReleaseNotes: {
         auto notes =
             makeUniqueNoThrow<ReleaseNotesActivity>(renderer, mappedInput, ReleaseNotesActivity::Mode::FromSettings);
@@ -1805,6 +1899,7 @@ void SettingsActivity::toggleCurrentSetting() {
       case SettingAction::ControlsHomeButton:
       case SettingAction::ControlsFrontButtons:
       case SettingAction::ControlsSideButtons:
+      case SettingAction::ControlsPageTurnDirections:
       case SettingAction::ControlsTapsGestures:
       case SettingAction::ControlsTwoFingerSwipe:
       case SettingAction::ControlsEdgeGestures:
@@ -1918,6 +2013,30 @@ void SettingsActivity::openFrontlightScheduleTimePicker(uint16_t CrossPointSetti
                          });
 }
 
+void SettingsActivity::openButtonTimingPicker(const SettingInfo& setting) {
+  const auto field = setting.value16Ptr;
+  const bool isLong = field == &CrossPointSettings::longPressDurationMs;
+  const auto range = isLong ? ButtonPressTiming::LONG : ButtonPressTiming::DOUBLE;
+  auto picker = makeUniqueNoThrow<IntervalSelectionActivity>(
+      renderer, mappedInput, isLong ? "LongPressDuration" : "DoublePressThreshold", setting.nameId,
+      range.index(SETTINGS.*field), 0, range.maxIndex(), 1, 4, StrId::STR_NONE_OPT,
+      /*readerActivity=*/false, /*allowPowerAsConfirm=*/false, /*ignoreInitialConfirmRelease=*/false,
+      /*showPercentValue=*/false, StrId::STR_NONE_OPT, /*overrideDisabledReaderTouchscreen=*/false,
+      /*showTouchHeaderBackButton=*/true, isLong ? formatLongPressTimingIndex : formatDoublePressTimingIndex,
+      /*tapStep=*/1, /*useReaderSlider=*/true);
+  if (!picker) {
+    LOG_ERR("SET", "Could not allocate button timing picker");
+    return;
+  }
+  startActivityForResult(std::move(picker), [this, field, range](const ActivityResult& result) {
+    if (!result.isCancelled) {
+      SETTINGS.*field = range.value(std::get<IntervalResult>(result.data).value);
+      SETTINGS.saveToFile();
+    }
+    requestUpdate();
+  });
+}
+
 void SettingsActivity::openIdleTimeThresholdPicker() {
   startActivityForResult(
       std::make_unique<IntervalSelectionActivity>(
@@ -2009,10 +2128,10 @@ void SettingsActivity::buildSettingsScreen(UiApp::ScreenType& screen) {
       row.valueText = screen.theme().bodyText;
       row.sidePadding = static_cast<int16_t>(metrics.listSidePadding);
       row.state = showSettingSelection && selectedSettingIndex == i + 1 ? fui::StateSelected : fui::StateNormal;
-      if (setting.type == SettingType::TOGGLE && setting.valuePtr != nullptr) {
+      if (isSettingsToggle(setting)) {
         fui::ToggleRowProps toggle;
         toggle.row = row;
-        toggle.checked = SETTINGS.*(setting.valuePtr);
+        toggle.checked = settingsToggleChecked(setting);
         toggle.toggleAction = ACTION_ROW;
         toggle.toggleValue = static_cast<int16_t>(i);
         screen.toggleRow(toggle);
@@ -2145,6 +2264,14 @@ void SettingsActivity::buildSettingsScreen(UiApp::ScreenType& screen) {
     screen.target().text(titleRect, I18N.get(submenuTitle), titleStyle);
   }
 
+  if (activeSubmenu == SettingAction::ControlsPageTurnDirections) {
+#ifdef SIMULATOR
+    simulatorPageTurnHelpComplete =
+#endif
+        drawSettingsHelpText(screen, renderer, static_cast<int16_t>(metrics.contentSidePadding),
+                             tr(STR_PAGE_TURN_DIRECTIONS_HELP));
+  }
+
   // Settings rows. Values are built per render and owned for the draw only.
   const auto& settings = *currentSettings;
   const std::string leftUpLabel = sideButtonGroupLabel(true);
@@ -2178,16 +2305,16 @@ void SettingsActivity::buildSettingsScreen(UiApp::ScreenType& screen) {
     item.icon = itemIcon;
     if (!isSectionHeader && !values[i].empty()) item.value = values[i].c_str();
     item.isHeader = isSectionHeader;
-    item.toggle = !isSectionHeader && settings[i].type == SettingType::TOGGLE;
+    item.toggle = !isSectionHeader && isSettingsToggle(settings[i]);
     if (item.toggle) {
-      item.toggleChecked = settings[i].valuePtr != nullptr && SETTINGS.*(settings[i].valuePtr) != 0;
+      item.toggleChecked = settingsToggleChecked(settings[i]);
       item.value = nullptr;
     }
     item.actionValue = static_cast<int16_t>(i);
     items.push_back(item);
   }
 
-  fui::ListProps props;
+  auto props = makeUiListProps();
   props.items = items.data();
   props.count = static_cast<uint16_t>(items.size());
   props.selectedIndex = static_cast<int16_t>(selectedSettingIndex - 1);  // -1 = tab band focused
@@ -2204,6 +2331,9 @@ void SettingsActivity::buildSettingsScreen(UiApp::ScreenType& screen) {
   }
   configureUiListSectionHeaders(props, screen.theme());
   const auto rows = configureUiList(props, screen.theme(), screen.body());
+#ifdef SIMULATOR
+  if (activeSubmenu == SettingAction::ControlsPageTurnDirections) simulatorPageTurnHelpComplete &= rows > 0;
+#endif
   visibleRows = rows > 0 ? rows : 1;
   topIndex = scrollListBy(topIndex, 0, visibleRows, settingsCount);  // clamp to range
   props.topIndex = static_cast<uint16_t>(topIndex);
@@ -2238,6 +2368,7 @@ void SettingsActivity::render(RenderLock&&) {
                       (*currentSettings)[selectedSettingIndex - 1].nameId == StrId::STR_FONT_FAMILY ||
                       (*currentSettings)[selectedSettingIndex - 1].nameId == StrId::STR_TIME_TO_SLEEP ||
                       isDarkModeScheduleTime((*currentSettings)[selectedSettingIndex - 1]) ||
+                      isButtonTimingSetting((*currentSettings)[selectedSettingIndex - 1]) ||
                       (*currentSettings)[selectedSettingIndex - 1].type == SettingType::STRING ||
                       (*currentSettings)[selectedSettingIndex - 1].valuePtr == &CrossPointSettings::lineHeightPercent ||
                       (*currentSettings)[selectedSettingIndex - 1].valuePtr ==

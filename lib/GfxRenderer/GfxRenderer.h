@@ -195,6 +195,11 @@ class GfxRenderer {
 
   // Explicit filename-only font ids, with built-in glyphs as the primary face.
   std::map<int, int> filenameFontMap_;
+#if CROSSINK_SCALABLE_FONTS
+  void (*filenameFontPrepare_)(GfxRenderer&, int, const char*, uint32_t, EpdFontFamily::Style) = nullptr;
+  GfxRenderer* filenameFontOwner_ = nullptr;
+#endif
+  void prepareFilenameText(int fontId, const char* text, EpdFontFamily::Style style, uint32_t cp = 0) const;
 
   void renderChar(const EpdFontFamily& fontFamily, uint32_t cp, int* x, int* y, bool pixelState,
                   EpdFontFamily::Style style) const;
@@ -247,6 +252,7 @@ class GfxRenderer {
   // the underlying SdCardFont and forget the SD-side unregister.
   void removeFont(int fontId);
   void setPublisherGlyphFallback(int fontId, int fallbackId);
+  bool publisherGlyphFallbackMatches(int fontId, int fallbackId) const;
   void setFontCacheManager(FontCacheManager* m) { fontCacheManager_ = m; }
   FontCacheManager* getFontCacheManager() const { return fontCacheManager_; }
   bool isFontCacheScanning() const;
@@ -271,12 +277,23 @@ class GfxRenderer {
     sdCardFonts_.clear();
   }
   const std::map<int, SdCardFont*>& getSdCardFonts() const { return sdCardFonts_; }
-  bool isSdCardFont(int fontId) const { return sdCardFonts_.count(bitmapTextSize(fontId).sourceId) > 0; }
+#if !CROSSINK_SCALABLE_FONTS
+  int sdCardFontSourceId(int fontId) const { return bitmapTextSize(fontId).sourceId; }
+#else
+  static constexpr int sdCardFontSourceId(int fontId) { return fontId; }
+#endif
+  bool isSdCardFont(int fontId) const { return sdCardFonts_.count(sdCardFontSourceId(fontId)) > 0; }
   // Shared UI families fill missing characters; legacy metadata aliases use
   // the same composites. Clear all borrowed pointers before releasing faces.
   int filenameFontId(int primaryFontId) const;
   bool setFilenameFallback(int primaryFontId, int compositeFontId, const EpdFont* regular, const EpdFont* bold);
   void clearFilenameFallbacks();
+#if CROSSINK_SCALABLE_FONTS
+  void setFilenameFallbackPreparation(void (*prepare)(GfxRenderer&, int, const char*, uint32_t, EpdFontFamily::Style)) {
+    filenameFontOwner_ = this;
+    filenameFontPrepare_ = prepare;
+  }
+#endif
   // Ensure SD card font glyph data is loaded for the given text. Called from layout code
   // (which holds a const GfxRenderer&) before measuring word widths. Safe to call on non-SD fonts (no-op).
   // styleMask: bitmask of styles to prepare (bit 0=regular, 1=bold, 2=italic, 3=bold-italic).
@@ -327,6 +344,7 @@ class GfxRenderer {
   bool canUpdateGrayscaleWindow() const;
   bool displayWindow(int x, int y, int width, int height, bool preserveGrayscale) const;
   bool supportsBoundedMonochromeWindow() const;
+  bool supportsMonochromeProgressWindow() const;
   void invertScreen() const;
   void invertRect(int x, int y, int width, int height) const;
   void clearScreen(uint8_t color = 0xFF) const;

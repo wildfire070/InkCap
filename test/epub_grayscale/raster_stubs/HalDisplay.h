@@ -65,6 +65,7 @@ class HalDisplay {
   }
   void drawImage(const uint8_t*, int, int, int, int) {}
   bool supportsBoundedMonochromeWindow() const { return false; }
+  bool supportsMonochromeProgressWindow() const { return false; }
   bool canUpdateGrayscaleWindow() const { return false; }
   bool displayGrayscaleWindow(uint16_t, uint16_t, uint16_t, uint16_t) { return false; }
   void displayWindow(uint16_t, uint16_t, uint16_t, uint16_t, bool = false) {}

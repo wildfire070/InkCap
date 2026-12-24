@@ -182,6 +182,7 @@ bool FontDownloadActivity::pollCancelInput(const bool includeDownloadScreenButto
 // --- Lifecycle ---
 
 void FontDownloadActivity::onEnter() {
+  progressRefresh_.reset();
   Activity::onEnter();
   // Free the whole SD font registry, not just the active glyph font, before the
   // network + manifest work. With many families installed the registry, the
@@ -569,10 +570,18 @@ const SdCardFontFamilyInfo* FontDownloadActivity::findInstalledFamilyCandidate(c
 }
 
 bool FontDownloadActivity::installedFilesMatch(const ManifestFamily& family, bool& hasUpdate,
-                                               std::string* resolvedFamilyName) const {
+                                               std::string* resolvedFamilyName, bool* scalableInstalled) const {
   hasUpdate = false;
+  if (scalableInstalled) *scalableInstalled = false;
   const SdCardFontFamilyInfo* installedFamily = findInstalledFamilyCandidate(family.name);
   if (!installedFamily) return false;
+  if (resolvedFamilyName) *resolvedFamilyName = installedFamily->name;
+  // A catalog strike cannot update an outline font with the same family name.
+  // Do not hydrate its paths, advertise Update, or convert the row into Delete.
+  if (installedFamily->isScalable()) {
+    if (scalableInstalled) *scalableInstalled = true;
+    return true;
+  }
 
   for (size_t i = 0; i < family.fileCount; ++i) {
     const ManifestFile& file = manifestFiles_[family.fileStart + i];
@@ -594,9 +603,6 @@ bool FontDownloadActivity::installedFilesMatch(const ManifestFamily& family, boo
       hasUpdate = true;
     }
   }
-  if (resolvedFamilyName) {
-    *resolvedFamilyName = installedFamily->name;
-  }
   installedFamily->releaseDetails();
   return true;
 }
@@ -604,7 +610,7 @@ bool FontDownloadActivity::installedFilesMatch(const ManifestFamily& family, boo
 void FontDownloadActivity::resolveInstalledFamilyName(ManifestFamily& family) const {
   bool hasUpdate = false;
   std::string resolvedName;
-  if (installedFilesMatch(family, hasUpdate, &resolvedName)) {
+  if (installedFilesMatch(family, hasUpdate, &resolvedName, &family.scalableInstalled)) {
     family.installName = resolvedName;
     family.installed = true;
     family.hasUpdate = hasUpdate;
@@ -614,6 +620,7 @@ void FontDownloadActivity::resolveInstalledFamilyName(ManifestFamily& family) co
   family.installName = family.name;
   family.installed = false;
   family.hasUpdate = false;
+  family.scalableInstalled = false;
 }
 
 // --- Download ---
@@ -824,12 +831,30 @@ void FontDownloadActivity::returnToFamilyList() {
 }
 
 void FontDownloadActivity::downloadFamily(ManifestFamily& family) {
+  // Recheck on the actual write path, including batch/retry copies.
+  const auto* installed = findInstalledFamilyCandidate(family.name);
+  if (installed && installed->isScalable()) {
+    resolveInstalledFamilyName(family);
+    downloadingFamilyIndex_ = -1;
+    if (manifestFamilyCount_) {
+      for (size_t i = 0; i < manifestFamilyCount_; ++i) {
+        if (&manifestFamilies_[i] == &family) {
+          selectedIndex_ = static_cast<int>(i) + specialRowCount();
+          break;
+        }
+      }
+      rebuildListItems();
+    }
+    RenderLock lock(*this);
+    state_ = manifestFamilyCount_ ? FAMILY_LIST : COMPLETE;
+    return;
+  }
   const auto failDownload = [this, &family](const std::string& message, const std::string& hint) {
     fontInstaller_.refreshRegistry();
     bool hasUpdate = false;
     std::string resolvedName;
-    family.installed = installedFilesMatch(family, hasUpdate, &resolvedName);
-    family.hasUpdate = true;
+    family.installed = installedFilesMatch(family, hasUpdate, &resolvedName, &family.scalableInstalled);
+    family.hasUpdate = !family.scalableInstalled;
     if (!resolvedName.empty()) {
       family.installName = resolvedName;
     }
@@ -1058,8 +1083,19 @@ void FontDownloadActivity::onDeleteConfirmationResult(const ActivityResult& resu
     requestUpdate();
     return;
   }
-
   auto& family = manifestFamilies_[familyIndex];
+  // A concurrent registry refresh may have exposed a same-name outline font.
+  const auto* installed = findInstalledFamilyCandidate(family.name);
+  if (installed && installed->isScalable()) {
+    resolveInstalledFamilyName(family);
+    selectedIndex_ = familyIndex + specialRowCount();
+    rebuildListItems();
+    requestUpdate();
+    return;
+  }
+  downloadingFamilyIndex_ = -1;
+  hasRetryFamily_ = false;
+  retryFamily_ = ManifestFamily();
 
   if (fontInstaller_.deleteFamily(family.installName.c_str()) != FontInstaller::Error::OK) {
     RenderLock lock(*this);
@@ -1068,10 +1104,9 @@ void FontDownloadActivity::onDeleteConfirmationResult(const ActivityResult& resu
   } else {
     fontsChanged_ = true;
     fontInstaller_.refreshRegistry();
-    family.installed = false;
-    family.hasUpdate = false;
-    // Deletion changes the row's visual state. Reuse the existing storage;
-    // the row count cannot grow on this path.
+    // Removing bitmap strikes may expose an existing outline family.
+    resolveInstalledFamilyName(family);
+    selectedIndex_ = familyIndex + specialRowCount();
     rebuildListItems();
   }
 
@@ -1082,7 +1117,7 @@ bool FontDownloadActivity::isSelectedFamilyDeletable() const {
   if (isUpdateAllRow(selectedIndex_)) return false;
   if (selectedIndex_ < specialRowCount() || selectedIndex_ >= listItemCount()) return false;
   const auto& family = manifestFamilies_[familyIndexFromList(selectedIndex_)];
-  return family.installed && !family.hasUpdate;
+  return family.installed && !family.hasUpdate && !family.scalableInstalled;
 }
 
 void FontDownloadActivity::activateSelected() {
@@ -1096,6 +1131,10 @@ void FontDownloadActivity::activateSelected() {
     updateAll();
   } else {
     auto& family = manifestFamilies_[familyIndexFromList(selectedIndex_)];
+    if (family.scalableInstalled) {
+      requestUpdate();
+      return;
+    }
     if (!family.installed || family.hasUpdate) {
       currentFileIndex_ = 0;
       currentFileTotal_ = family.fileCount;
@@ -1131,7 +1170,7 @@ void FontDownloadActivity::buildListScreen(UiApp::ScreenType& screen) {
     return;
   }
 
-  fui::ListProps props;
+  auto props = makeUiListProps();
   props.items = listItems_.get();
   props.count = static_cast<uint16_t>(listItemCount_);
   props.selectedIndex = static_cast<int16_t>(selectedIndex_);
@@ -1298,10 +1337,13 @@ void FontDownloadActivity::render(RenderLock&&) {
     renderUiApp(app_, uiTarget_);
     uiReady_ = true;
 
-    const char* confirmLabel = manifestFamilyCount_ == 0        ? ""
-                               : isSelectedFamilyDeletable()    ? tr(STR_DELETE)
-                               : isUpdateAllRow(selectedIndex_) ? tr(STR_UPDATE)
-                                                                : tr(STR_DOWNLOAD);
+    const int familyIndex = familyIndexFromList(selectedIndex_);
+    const bool protectedRow = familyIndex >= 0 && familyIndex < static_cast<int>(manifestFamilyCount_) &&
+                              manifestFamilies_[familyIndex].scalableInstalled;
+    const char* confirmLabel = manifestFamilyCount_ == 0 || protectedRow ? ""
+                               : isSelectedFamilyDeletable()             ? tr(STR_DELETE)
+                               : isUpdateAllRow(selectedIndex_)          ? tr(STR_UPDATE)
+                                                                         : tr(STR_DOWNLOAD);
     const auto labels = mappedInput.mapLabels(mappedInput.withBackArrow(tr(STR_BACK)), confirmLabel,
                                               manifestFamilyCount_ == 0 ? "" : tr(STR_DIR_UP),
                                               manifestFamilyCount_ == 0 ? "" : tr(STR_DIR_DOWN));
@@ -1365,5 +1407,8 @@ void FontDownloadActivity::render(RenderLock&&) {
     GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
   }
 
-  renderer.displayBuffer(screenTransitionRefresh_.modeFor(static_cast<uint8_t>(state_)));
+  const bool progressScreen = state_ == DOWNLOADING;
+  progressRefresh_.present(renderer, screenTransitionRefresh_.modeFor(static_cast<uint8_t>(state_)),
+                           progressScreen ? centerY - 2 * lineHeight : 0,
+                           progressScreen ? renderer.getScreenHeight() : 0);
 }

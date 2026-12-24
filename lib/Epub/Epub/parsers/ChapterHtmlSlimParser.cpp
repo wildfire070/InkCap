@@ -37,6 +37,7 @@
 #include "Epub/image/OptimizerFormat.h"
 #include "Epub/tables/TableColumnLayout.h"
 #include "Epub/tables/TableLayoutPolicy.h"
+#include "NavigationAnchorAttributes.h"
 #include "PreviewBlockLocator.h"
 
 // Minimum file size (in bytes) to show indexing popup - smaller chapters don't benefit from it
@@ -912,6 +913,7 @@ bool ChapterHtmlSlimParser::openBoxScope(BlockStyle& ownStyle, const CssStyle& c
 
 void ChapterHtmlSlimParser::closeBoxScope() {
   BoxScope box = boxScopes[--boxScopeCount];
+  if (scanningRelayoutPrefix()) return;
   if (box.top < 0 && !box.continued) {
     // An element without content (a rule drawn with borders) gets its own height.
     // Its spacing still sits on the empty text block; consume it here instead.
@@ -1246,13 +1248,121 @@ bool ChapterHtmlSlimParser::layoutText(const bool includeLastLine) {
                                                  blockStartY, floatLineHeight);
 }
 
-void ChapterHtmlSlimParser::completeCurrentPage() {
+void ChapterHtmlSlimParser::fitCurrentPageLineSpacing() {
+  const auto& elements = currentPage->elements;
+  if (elements.size() < 2) return;
+
+  const int baseHeight = std::max(1, static_cast<int>(renderer.getLineHeight(fontId) * lineCompression + 0.5f));
+  int bottom = 0;
+  int gapLimit = baseHeight;
+  int baseAdvance = 0;
+  int lineCount = 0;
+  for (auto it = elements.rbegin(); it != elements.rend(); ++it) {
+    const auto& element = **it;
+    const auto tag = element.getTag();
+    if (tag == TAG_PageImage) {
+      const auto& image = static_cast<const PageImage&>(element);
+      bottom = std::max(bottom, image.yPos + image.getImageBlock().getHeight());
+      continue;
+    }
+    if (tag == TAG_PageHorizontalRule) {
+      bottom = std::max(bottom, element.yPos + static_cast<const PageHorizontalRule&>(element).getThickness());
+      continue;
+    }
+    // Table cells, border boxes, and drop caps have their own linked geometry.
+    if (tag != TAG_PageLine) return;
+    const bool lastLine = lineCount++ == 0;
+    const auto& block = *static_cast<const PageLine&>(element).getBlock();
+    const auto& style = block.getBlockStyle();
+    const int rowHeight = style.lineHeight ? style.lineHeight : baseHeight;
+    if (!lastLine) baseAdvance += rowHeight;
+    const int rowBottom = element.yPos - style.ruledTextOffset + rowHeight;
+    bottom = std::max(bottom, rowBottom);
+    if (ruled) {
+      // Ruled layout already measures the ink and reserves clearance in each row.
+      if (lastLine) gapLimit = rowHeight;
+    } else {
+      const int nominalHeight =
+          block.maxLineHeight(renderer, fontId) + block.getRubyShift(block.maxAscender(renderer, fontId));
+      // Measure the last line even when its nominal advance fits: glyphs can
+      // extend past that advance. Earlier lines only need a check near the bottom.
+      if (lastLine || element.yPos + nominalHeight >= bottom) {
+        bottom = std::max(bottom, element.yPos + block.measureInk(renderer, fontId).bottom);
+      }
+    }
+  }
+  const int gap = viewportHeight - bottom;
+  // Leave space on short pages or before unusually tall content on the next page.
+  if (lineCount < 2 || gap <= 0 || gap >= gapLimit) return;
+
+  const int baseTenths = static_cast<int>(lineCompression * 1000.0f + 0.5f);
+  currentPage->fittedLineSpacingTenths = static_cast<uint16_t>(std::min<int64_t>(
+      UINT16_MAX, (static_cast<int64_t>(baseTenths) * (baseAdvance + gap) + baseAdvance / 2) / baseAdvance));
+  const int intervals = lineCount - 1;
+  int offset = 0;
+  int lineIndex = 0;
+  int previousRowBottom = -1;
+  int previousLineOffset = 0;
+  auto marker = currentPage->publisherPageMarkers.begin();
+  const auto markersEnd = currentPage->publisherPageMarkers.end();
+  // Markers are attached in layout order. Use the original row bounds: a marker
+  // exactly at the end of a row belongs with the following content, not that row.
+  const auto moveMarkersBefore = [&](const int oldBottom, const int delta) {
+    while (marker != markersEnd && marker->yPos < oldBottom) {
+      marker->yPos =
+          static_cast<int16_t>(std::clamp<int>(marker->yPos + delta, 0, std::min<int>(viewportHeight, INT16_MAX)));
+      ++marker;
+    }
+  };
+  for (auto& element : elements) {
+    if (element->getTag() == TAG_PageImage) {
+      auto& image = static_cast<PageImage&>(*element);
+      // Inline images follow their text line, including any ruled-text centering.
+      // A standalone illustration moves with the text that follows it.
+      const bool sharesRow =
+          image.isInlineImage() && image.yPos + image.getImageBlock().getHeight() == previousRowBottom;
+      const int delta = sharesRow ? previousLineOffset : offset;
+      moveMarkersBefore(image.yPos + image.getImageBlock().getHeight(), delta);
+      image.yPos += delta;
+      continue;
+    }
+    if (element->getTag() == TAG_PageHorizontalRule) {
+      auto& rule = static_cast<PageHorizontalRule&>(*element);
+      moveMarkersBefore(rule.yPos + rule.getThickness(), offset);
+      rule.yPos += offset;
+      continue;
+    }
+    auto& line = static_cast<PageLine&>(*element);
+    auto style = line.getBlock()->getBlockStyle();
+    const int rowHeight = style.lineHeight ? style.lineHeight : baseHeight;
+    previousRowBottom = line.yPos - style.ruledTextOffset + rowHeight;
+
+    const int nextOffset = std::min(++lineIndex, intervals) * gap / intervals;
+    const int extraHeight = nextOffset - offset;
+    const int centering = ruled ? extraHeight / 2 : 0;
+    previousLineOffset = offset + centering;
+    moveMarkersBefore(previousRowBottom, previousLineOffset);
+    line.yPos += previousLineOffset;
+    if (extraHeight > 0) {
+      // Use the expanded row height for rule drawing, selection and previews.
+      style.lineHeight = rowHeight + extraHeight;
+      style.ruledTextOffset += centering;
+      line.getBlock()->setBlockStyle(style);
+    }
+    offset = nextOffset;
+  }
+  // A marker at end-of-content tracks the fitted bottom rather than a text row.
+  moveMarkersBefore(INT_MAX, gap);
+}
+
+void ChapterHtmlSlimParser::completeCurrentPage(const bool allowAutoFit) {
   for (size_t i = 0; i < boxScopeCount; ++i) {
     auto& box = boxScopes[i];
     emitBoxSegment(box, false);
     if (box.top >= 0) box.continued = true;
     box.top = box.bottom = -1;
   }
+  if (allowAutoFit && autoFitLineSpacing) fitCurrentPageLineSpacing();
   completePageFn(std::move(currentPage), currentPageParagraphIndex, currentPageListItemIndex, currentPageVisibleOffset,
                  currentPageReferenceOffset);
   compactTablePageLineCount = 0;
@@ -1260,9 +1370,10 @@ void ChapterHtmlSlimParser::completeCurrentPage() {
 
 void ChapterHtmlSlimParser::setCurrentPageVisibleOffset(const uint32_t offset, const uint32_t referenceOffset) {
   if (currentPageVisibleOffsetSet) return;
-  currentPageVisibleOffset = completedPageCount == 0 ? 0 : offset;
+  const bool beginsSection = completedPageCount == 0 && !relayoutPreviewParagraph;
+  currentPageVisibleOffset = beginsSection ? 0 : offset;
   currentPageReferenceOffset =
-      completedPageCount == 0 ? 0 : (referenceOffset == UINT32_MAX ? referenceTextOffset : referenceOffset);
+      beginsSection ? 0 : (referenceOffset == UINT32_MAX ? referenceTextOffset : referenceOffset);
   currentPageVisibleOffsetSet = true;
 }
 
@@ -1342,7 +1453,7 @@ void ChapterHtmlSlimParser::locatePreviewBlockStart() {
   LOG_DBG("EHP", "Preview anchor '%s' resolves to block at element #%u", previewAnchor.c_str(), previewStartOrdinal);
 }
 
-bool ChapterHtmlSlimParser::handlePreviewScanStart(const XML_Char** atts) {
+bool ChapterHtmlSlimParser::handlePreviewScanStart(const XML_Char* name, const XML_Char** atts) {
   previewElementOrdinal += 1;
   if (previewStartOrdinal != 0 && previewElementOrdinal == previewStartOrdinal) {
     startPreviewAtAnchor();
@@ -1351,8 +1462,7 @@ bool ChapterHtmlSlimParser::handlePreviewScanStart(const XML_Char** atts) {
 
   // Fallback for when no block was located, and a safety net in case the two passes disagree on
   // element ordinals: starting at the anchor is the pre-existing behaviour.
-  const char* idValue = getAttribute(atts, "id");
-  if (!idValue || strcmp(idValue, previewAnchor.c_str()) != 0) {
+  if (!navigationAnchorAttributes(name, atts).matches(previewAnchor.c_str())) {
     depth += 1;
     return true;
   }
@@ -1368,7 +1478,7 @@ void ChapterHtmlSlimParser::startPreviewAtAnchor() {
   pendingAnchorId.clear();
   pendingAnchorFromInlineA = false;
   anchorData.clear();
-  anchorData.push_back({previewAnchor, 0});
+  if (!relayoutPreviewParagraph) anchorData.push_back({previewAnchor, 0});
 
   if (!currentTextBlock) {
     auto paragraphAlignmentBlockStyle = BlockStyle();
@@ -3102,8 +3212,19 @@ void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char*
     self->sourceExcludedUntilDepth = self->depth;
   }
 
+  const char* roleAttr = getAttribute(atts, "role");
+  const char* epubTypeAttr = getAttribute(atts, "epub:type");
+  const bool isPublisherPageBreak =
+      attributeContainsToken(roleAttr, "doc-pagebreak") || attributeContainsToken(epubTypeAttr, "pagebreak");
+  if (self->relayoutSkippedRule) {
+    // XHTML rules are empty. Do not ignore text or structural descendants in
+    // malformed input, because the canonical parser may count them.
+    self->relayoutPreviewInvalid = true;
+    XML_StopParser(self->activeParser, XML_FALSE);
+    return;
+  }
   if (self->isScanningForPreviewAnchor()) {
-    if (self->handlePreviewScanStart(atts)) {
+    if (self->handlePreviewScanStart(name, atts)) {
       return;
     }
   }
@@ -3142,7 +3263,9 @@ void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char*
 
   // Borrow parser-owned attribute bytes during this callback; copy only when
   // storing an ancestor/id beyond the current element start.
-  const char* rawId = getAttribute(atts, "id");
+  const auto navigationAnchors = navigationAnchorAttributes(name, atts);
+  const char* rawId = navigationAnchors.id;
+  const char* rawAnchor = navigationAnchors.primary();
   const std::string_view idAttr = rawId ? rawId : "";
   std::string_view classAttr;
   std::string_view styleAttr;
@@ -3242,10 +3365,43 @@ void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char*
     return;
   }
 
+  // Run the normal element callbacks throughout the prefix so hidden subtrees,
+  // CSS ancestors and paragraph indices agree with a full layout. Only start
+  // at a visible paragraph boundary, never halfway through a list or ruby run.
+  if (self->scanningRelayoutPrefix()) {
+    if (isPublisherPageBreak || strcmp(name, "hr") == 0) {
+      self->relayoutSkippedRule = !isPublisherPageBreak;
+      self->skipCurrentElement();
+      return;
+    }
+    const bool image = matches(name, IMAGE_TAGS, std::size(IMAGE_TAGS));
+    const char* alt = image ? getAttribute(atts, "alt") : nullptr;
+    // Table capture changes text order. For images that may contribute an
+    // alt label, let the ordinary visibility and header checks decide below.
+    if (strcmp(name, "table") == 0) {
+      LOG_DBG("EHP", "Relayout preview needs exact offsets for <%.24s>", name);
+      self->relayoutPreviewInvalid = true;
+      XML_StopParser(self->activeParser, XML_FALSE);
+      return;
+    }
+    if (image && (!alt || !*alt || self->imageRendering == 2)) {
+      self->skipCurrentElement();
+      return;
+    }
+    if (strcmp(name, "p") == 0 && self->xpathParagraphIndex >= self->relayoutPreviewParagraph &&
+        self->visibleTextOffset >= self->previewStartOffset && !self->listContextCount_ && !self->inRuby &&
+        !self->collectingRubyText) {
+      // Discard accumulated empty-block spacing, retaining the open ancestors.
+      self->currentTextBlock.reset();
+      self->reflowBreakParagraph = self->xpathParagraphIndex;
+      self->startPreviewAtAnchor();
+    }
+  }
+
   const bool isTocAnchor =
-      rawId && std::find(self->tocAnchors.begin(), self->tocAnchors.end(), rawId) != self->tocAnchors.end();
-  if (rawId &&
-      !(self->isPreviewBuild() && self->previewAnchorFound && strcmp(rawId, self->previewAnchor.c_str()) == 0)) {
+      rawAnchor && std::find(self->tocAnchors.begin(), self->tocAnchors.end(), rawAnchor) != self->tocAnchors.end();
+  if (rawAnchor && !self->scanningRelayoutPrefix() &&
+      !(self->isPreviewBuild() && self->previewAnchorFound && strcmp(rawAnchor, self->previewAnchor.c_str()) == 0)) {
     // Defer both anchor recording and TOC page breaks until startNewTextBlock,
     // after the previous block is flushed to pages via makePages().
     // The size cap applies unconditionally -- isTocAnchor only bypasses the
@@ -3261,7 +3417,7 @@ void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char*
       if (previousAnchorShouldBeRecorded && !self->pendingAnchorId.empty()) {
         self->flushPendingAnchor();
       }
-      self->pendingAnchorId = rawId;
+      self->pendingAnchorId = rawAnchor;
       self->pendingAnchorFromInlineA = !isTocAnchor && strcmp(name, "a") == 0;
 
       // A chapter's TOC target is sometimes an empty inline <a id> tucked *inside* an
@@ -3279,10 +3435,6 @@ void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char*
     }
   }
 
-  const char* roleAttr = getAttribute(atts, "role");
-  const char* epubTypeAttr = getAttribute(atts, "epub:type");
-  const bool isPublisherPageBreak =
-      attributeContainsToken(roleAttr, "doc-pagebreak") || attributeContainsToken(epubTypeAttr, "pagebreak");
   if (isPublisherPageBreak) {
     const char* markerLabel = nullptr;
     if (self->honorsPublisherDecorations()) {
@@ -3815,6 +3967,19 @@ void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char*
                   dimensionsFromOptimizer || (self->epub->readItemContentsToStream(resolvedPath, headerProbe, 1024,
                                                                                    Epub::StreamEarlyStop::Probe) &&
                                               headerProbe.getDimensions(dims));
+              if (self->scanningRelayoutPrefix()) {
+                // Known dimensions mean the normal renderer consumes no text.
+                // Never borrow the displayed frame or extract an image just to
+                // decide whether an unusual or unreadable header needs a label.
+                if (!gotDimensions) {
+                  LOG_DBG("EHP", "Relayout needs exact image fallback after inconclusive header");
+                  self->relayoutPreviewInvalid = true;
+                  XML_StopParser(self->activeParser, XML_FALSE);
+                  return;
+                }
+                self->skipCurrentElement();
+                return;
+              }
               if (!gotDimensions) {
                 // A deflated header needs a 32 KiB inflate window even when
                 // image admission passed. Retry using the existing framebuffer.
@@ -4080,7 +4245,7 @@ void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char*
                     (std::max<int>(self->currentPageNextY + imageMarginTop, self->previousLineGlyphBottom()) +
                          displayHeight + imageMarginBottom >
                      self->viewportHeight)) {
-                  self->completeCurrentPage();
+                  self->completeCurrentPage(/*allowAutoFit=*/true);
                   self->completedPageCount++;
                   self->stopPreviewIfPageLimitReached();
                   if (self->previewStopRequested) {
@@ -4168,6 +4333,11 @@ void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char*
       // Fallback to alt text if image processing fails
       if (!alt.empty()) {
         alt = "[Image: " + alt + "]";
+        if (self->scanningRelayoutPrefix()) {
+          self->characterData(userData, alt.c_str(), alt.length());
+          self->skipCurrentElement();
+          return;
+        }
         self->startNewTextBlock(self->blockStyleBuf_[self->blockStyleCount_ - 1]
                                     .getCombinedBlockStyle(centeredBlockStyle, BlockStyle::CombineAxis::Horizontal)
                                     .withoutBottom());
@@ -4435,7 +4605,11 @@ void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char*
     return;
   }
 
-  const bool cssPageBreakBefore = userAlignmentBlockStyle.pageBreakBefore && blockElement;
+  // Reproduce the preview's actual first paragraph, even if the scan skipped
+  // a list or a hidden block. Flush the prior text exactly as for a CSS break.
+  const bool reflowBreak = !self->isPreviewBuild() && self->reflowBreakParagraph &&
+                           self->xpathParagraphIndex == self->reflowBreakParagraph && !strcmp(name, "p");
+  const bool cssPageBreakBefore = (userAlignmentBlockStyle.pageBreakBefore || reflowBreak) && blockElement;
   if (cssPageBreakBefore && ((self->currentTextBlock && !self->currentTextBlock->isEmpty()) ||
                              (self->currentPage && !self->currentPage->elements.empty()))) {
     if (self->partWordBufferIndex > 0) {
@@ -4459,6 +4633,8 @@ void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char*
       self->currentPageNextY = 0;
     }
   }
+
+  if (reflowBreak) self->reflowFirstPage = self->completedPageCount;
 
   // <br> is a line break, not a font-style container.
   if (blockElement && strcmp(name, "br") != 0) {
@@ -4542,7 +4718,7 @@ void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char*
       if (!publisherBorderDrawn) self->beginCssBorderBoxIfNeeded(accumulated);
       self->updateEffectiveInlineStyle();
 
-      if (strcmp(name, "li") == 0) {
+      if (strcmp(name, "li") == 0 && !self->scanningRelayoutPrefix()) {
         bool markerAdded = false;
         if (self->listContextCount_ > 0 && self->listContexts_[self->listContextCount_ - 1].styleNone) {
           // Marker-free list item.
@@ -4808,9 +4984,10 @@ void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char*
     self->queueInlinePadding(cssStyle);
   }
 
-  if (!self->effectiveHidden && self->embeddedStyle && self->honorsPublisherDecorations() && self->tableDepth == 0 &&
-      self->currentTextBlock && self->currentTextBlock->isEmpty() && self->partWordBufferIndex == 0 &&
-      self->wordsExtractedInBlock == 0 && self->dropCap.length == 0) {
+  if (!self->scanningRelayoutPrefix() && !self->effectiveHidden && self->embeddedStyle &&
+      self->honorsPublisherDecorations() && self->tableDepth == 0 && self->currentTextBlock &&
+      self->currentTextBlock->isEmpty() && self->partWordBufferIndex == 0 && self->wordsExtractedInBlock == 0 &&
+      self->dropCap.length == 0) {
     if (blockElement && strcmp(name, "br") != 0 && self->cssParser) {
       const auto first = self->cssParser->resolveStyle(name, classAttr, self->ancestorStack_, idAttr, true);
       const auto lines = dropCapLines(first);
@@ -4855,6 +5032,11 @@ void XMLCALL ChapterHtmlSlimParser::characterData(void* userData, const XML_Char
       ++self->sourceTextOffset;
     }
   }
+  if (self->relayoutSkippedRule) {
+    self->relayoutPreviewInvalid = true;
+    XML_StopParser(self->activeParser, XML_FALSE);
+    return;
+  }
   if (self->isScanningForPreviewAnchor() || self->previewStopRequested) {
     return;
   }
@@ -4865,7 +5047,7 @@ void XMLCALL ChapterHtmlSlimParser::characterData(void* userData, const XML_Char
   const bool countReferenceCharacters = self->trackReferenceCharacters && !self->syntheticCharacterData &&
                                         self->referenceExcludedUntilDepth >= self->depth;
   const bool contentIsSkipped = self->tableDepth > 1 || self->skipUntilDepth < self->depth;
-  if ((contentIsSkipped || self->collectingRubyText) && countReferenceCharacters) {
+  if ((contentIsSkipped || self->collectingRubyText || self->scanningRelayoutPrefix()) && countReferenceCharacters) {
     self->consumeReferenceCharacters(s, len);
   }
   if ((contentIsSkipped || self->collectingRubyText) && countSourceOffsets)
@@ -4883,6 +5065,10 @@ void XMLCALL ChapterHtmlSlimParser::characterData(void* userData, const XML_Char
       ++self->visibleTextOffset;
     }
   }
+
+  // Stop before word buffering, measurement and wrapping. The same code above
+  // counts visible, source and reference positions in both passes.
+  if (self->scanningRelayoutPrefix()) return;
 
   // Collect ruby text instead of normal word processing
   if (self->collectingRubyText) {
@@ -5146,6 +5332,7 @@ void XMLCALL ChapterHtmlSlimParser::defaultHandlerExpand(void* userData, const X
 
 void XMLCALL ChapterHtmlSlimParser::endElement(void* userData, const XML_Char* name) {
   auto* self = static_cast<ChapterHtmlSlimParser*>(userData);
+  if (self->relayoutSkippedRule) self->relayoutSkippedRule = false;
   if (self->isScanningForPreviewAnchor()) {
     if (self->depth > 0) {
       self->depth -= 1;
@@ -5968,7 +6155,7 @@ bool ChapterHtmlSlimParser::beginParse() {
   parseFileSize_ = 0;
   listContextCount_ = 0;
   // Runs before the render pass opens the file, so only one reader is ever open at a time.
-  if (isPreviewBuild()) {
+  if (isPreviewBuild() && !relayoutPreviewParagraph) {
     locatePreviewBlockStart();
     if (inputReadError) return false;
   }
@@ -6135,6 +6322,7 @@ ChapterHtmlSlimParser::ParseStatus ChapterHtmlSlimParser::parseStep() {
 
   const bool done = parseFileSize_ > 0 ? knownEnd : bytesAvailable == 0;
   const XML_Status parseStatus = XML_ParseBuffer(activeParser, readCount, done);
+  if (relayoutPreviewInvalid) return ParseStatus::Error;
   if (cssParser && cssParser->hasCacheLookupFailure()) {
     LOG_ERR("EHP", "CSS rule read failed during chapter layout");
     return ParseStatus::Error;
@@ -6246,7 +6434,7 @@ bool ChapterHtmlSlimParser::finishParse() {
   }
   if (!previewStopRequested && currentPage && !currentPage->elements.empty()) {
     attachPendingPublisherPageMarkers(currentPageNextY);
-    completeCurrentPage();
+    completeCurrentPage(/*allowAutoFit=*/!malformedMarkupTruncated);
     completedPageCount++;
     stopPreviewIfPageLimitReached();
   }
@@ -6351,7 +6539,7 @@ void ChapterHtmlSlimParser::addLineToPage(std::shared_ptr<TextBlock> line, const
     currentPageNextY = std::min<int>(currentPageNextY, std::max(0, viewportHeight - contentHeight));
   } else if (currentPageNextY + contentHeight > viewportHeight) {
     finalizeOpenBorderBoxesForPageBreak();
-    completeCurrentPage();
+    completeCurrentPage(/*allowAutoFit=*/true);
     completedPageCount++;
     stopPreviewIfPageLimitReached();
     if (previewStopRequested) {

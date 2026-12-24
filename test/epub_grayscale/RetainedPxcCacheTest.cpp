@@ -200,23 +200,27 @@ TEST_F(RetainedPxcCacheTest, RetentionLeavesPsramForTheNextJpegDecoder) {
 TEST_F(RetainedPxcCacheTest, RegeneratingTheSamePathInvalidatesRetainedPixels) {
   constexpr int width = 200;
   constexpr int height = 120;
-  Storage.put("image_gray_v4.pxc", cache(width, height, 0));
+  // This fixture's SetUp() seeds a nonzero PSRAM heap (fakeheap::reset(true)), so for a
+  // .jpg source getCachePath() takes its PSRAM-aware branch -- the real cache path is
+  // "..._gray_jpeg_v1.pxc", not the plain "..._gray_v4.pxc" suffix.
+  const std::string cachePath = getCachePath("image.jpg", true);
+  Storage.put(cachePath, cache(width, height, 0));
   GfxRenderer renderer(800, 480);
   renderer.orientation = GfxRenderer::LandscapeCounterClockwise;
-  render(renderer, "image_gray_v4.pxc", width, height);
+  render(renderer, cachePath, width, height);
   const auto stalePixels = renderer.bw;
 
-  Storage.remove("image_gray_v4.pxc");
+  Storage.remove(cachePath.c_str());
   SeedContext seed{.bytes = cache(width, height, 1)};
   ImageBlock::setExtractor(&seed, nullptr, seedCache);
   ImageBlock image("image.jpg", "source.jpg", width, height);
   image.prepareCache(true);
   ASSERT_EQ(seed.calls, 1);
 
-  const size_t bytesBeforeReload = Storage.data("image_gray_v4.pxc").readBytes;
-  render(renderer, "image_gray_v4.pxc", width, height);
+  const size_t bytesBeforeReload = Storage.data(cachePath).readBytes;
+  render(renderer, cachePath, width, height);
   EXPECT_NE(renderer.bw, stalePixels);
-  EXPECT_EQ(Storage.data("image_gray_v4.pxc").readBytes - bytesBeforeReload,
+  EXPECT_EQ(Storage.data(cachePath).readBytes - bytesBeforeReload,
             4u + static_cast<size_t>((width + 3) / 4) * height);
 }
 

@@ -123,6 +123,7 @@ class ChapterHtmlSlimParser {
   // Returns true only when a smaller body declaration was normalized.
   bool applyBlockFontSize(const CssStyle& cssStyle, const char* tag, BlockStyle& style);
   bool ruled = false;
+  bool autoFitLineSpacing = false;
   float lineCompression;
   bool extraParagraphSpacing;
   bool forceParagraphIndents;
@@ -213,6 +214,12 @@ class ChapterHtmlSlimParser {
   EpubRenderMode renderMode = EpubRenderMode::CrossInkDefault;
   std::string previewAnchor;
   uint16_t previewMaxPages = 0;
+  uint16_t relayoutPreviewParagraph = 0;
+  uint16_t reflowBreakParagraph = 0;
+  int reflowFirstPage = -1;
+  uint32_t previewStartOffset = 0;
+  bool relayoutSkippedRule = false;
+  bool relayoutPreviewInvalid = false;
   bool previewAnchorFound = false;
   bool previewStopRequested = false;
   // Element ordinals (1-based, counting every startElement) used to start a footnote preview at the
@@ -489,7 +496,8 @@ class ChapterHtmlSlimParser {
   void markCurrentPageFromCurrentTextBlock();
   void markCurrentPageFromCurrentElement();
   void setCurrentPageVisibleOffset(uint32_t offset, uint32_t referenceOffset = UINT32_MAX);
-  void completeCurrentPage();
+  void completeCurrentPage(bool allowAutoFit = false);
+  void fitCurrentPageLineSpacing();
   void makePages(bool completeBlock = true, bool addParagraphSpacing = true);
   int textRowHeight(TextBlock& line, int rowFont) const;
   int effectiveLineHeight() const;
@@ -502,9 +510,12 @@ class ChapterHtmlSlimParser {
   // (returns effectiveWidth unchanged) once the block has a real headingFontId
   // or no residual scale is set.
   uint16_t layoutWidthForBlock(const BlockStyle& blockStyle, uint16_t effectiveWidth) const;
-  bool isPreviewBuild() const { return !previewAnchor.empty() && previewMaxPages > 0; }
-  bool isScanningForPreviewAnchor() const { return isPreviewBuild() && !previewAnchorFound; }
-  bool handlePreviewScanStart(const XML_Char** atts);
+  bool isPreviewBuild() const { return previewMaxPages > 0 && (relayoutPreviewParagraph || !previewAnchor.empty()); }
+  bool scanningRelayoutPrefix() const { return relayoutPreviewParagraph && !previewAnchorFound; }
+  bool isScanningForPreviewAnchor() const {
+    return !relayoutPreviewParagraph && isPreviewBuild() && !previewAnchorFound;
+  }
+  bool handlePreviewScanStart(const XML_Char* name, const XML_Char** atts);
   void locatePreviewBlockStart();
   void startPreviewAtAnchor();
   void stopPreviewIfPageLimitReached();
@@ -638,7 +649,15 @@ class ChapterHtmlSlimParser {
   uint32_t getReferenceTextLength() const { return referenceTextOffset; }
   bool parseAndBuildPages();
   static uint32_t publisherBodyFontFamily(const std::string& path, const CssParser& css);
+  void setReflowBreak(uint16_t paragraph) { reflowBreakParagraph = paragraph; }
+  int reflowPage() const { return reflowFirstPage; }
+  uint16_t reflowBreak() const { return reflowBreakParagraph; }
+  void setRelayoutPreviewParagraph(uint16_t paragraph, uint32_t minimumOffset = 0) {
+    relayoutPreviewParagraph = paragraph;
+    previewStartOffset = minimumOffset;
+  }
   void setRuled(bool enabled) { ruled = enabled; }
+  void setAutoFitLineSpacing(bool enabled) { autoFitLineSpacing = enabled; }
   void setPublisherFonts(PublisherFonts mode) { publisherFonts = mode; }
   void setTrackMalformedInputCrc(bool enabled) { trackMalformedInputCrc_ = enabled; }
   void setDeferAdvancePrewarm(bool defer) { deferAdvancePrewarm_ = defer; }

@@ -12,6 +12,8 @@ class HalDisplay {
   using GrayscaleCapabilities = freeink::GrayscaleCapabilities;
   using GrayscaleBase = freeink::GrayscaleBase;
   GrayscaleCapabilities grayscaleCapabilities(GrayscaleMode mode = GrayscaleMode::Overlay) const;
+  // Reads panel tones if the SDK implements calibration; otherwise leaves the caller defaults intact.
+  void imageGrayLevels(uint8_t (&levels)[4]) const;
   // Constructor with pin configuration
   HalDisplay();
 
@@ -41,6 +43,10 @@ class HalDisplay {
   // Selected SDK driver identity; nullptr before display initialization.
   const char* getControllerName() const;
   const char* getPanelName() const;
+#if FREEINK_DEVICE_EEGO_A4
+  // Returns the saved median VCOM, or zero when the previous value was kept.
+  uint8_t calibrateVcom();
+#endif
 
   // Display dimensions
   static constexpr uint16_t DISPLAY_WIDTH = EInkDisplay::DISPLAY_WIDTH;
@@ -59,6 +65,7 @@ class HalDisplay {
   void displayWindow(uint16_t x, uint16_t y, uint16_t width, uint16_t height, bool turnOffScreen);
   // True only on the pinned SDK driver that bounds the monochrome waveform's scan.
   bool supportsBoundedMonochromeWindow() const;
+  bool supportsMonochromeProgressWindow() const;
   bool canUpdateGrayscaleWindow() const;
   bool displayGrayscaleWindow(uint16_t x, uint16_t y, uint16_t width, uint16_t height);
   // Persistently invert panel output while leaving framebuffer drawing in its
@@ -87,6 +94,9 @@ class HalDisplay {
   // True when displayBufferAsync() genuinely overlaps (panel driver defers);
   // false where it falls back to a blocking refresh.
   bool supportsAsyncRefresh() const;
+  bool supportsTextPagePrerender() const;
+  void setRefreshIdleHook(void (*hook)(void*), void* context);
+  bool isRefreshPending() const;
   // True when the normal async refresh is equivalent to the panel's grayscale
   // base pass. X3 has a dedicated grayscale waveform and must stay blocking.
   bool supportsAsyncGrayscaleBase() const;
@@ -99,11 +109,6 @@ class HalDisplay {
   void deepSleep();
   // Caller holds RenderLock; parks the controller without changing device sleep or frontlight.
   void controllerIdle();
-#if FREEINK_DEVICE_EEGO_A4
-  // EEGO A4 only: measures the panel's VCOM value (median of saved readings)
-  // and persists it for future refreshes. Several seconds, several flashes.
-  uint8_t calibrateVcom();
-#endif
 
   // Access to frame buffer
   uint8_t* getFrameBuffer() const;

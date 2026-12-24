@@ -88,12 +88,22 @@ class BookMetadataCache {
   uint16_t spineCount = 1;
   uint16_t tocCount = 1;
   bool loaded = true;
-  FakeFile bookFile;
+  FakeFile bookFile, spineFile;
+  struct SpineHint {
+    uint32_t hash, offset;
+  };
+  std::unique_ptr<SpineHint[]> spineHints;
+  uint16_t hintedSpines = 0;
+  uint32_t nextSpineOffset = 0;
+  bool buildIoFailure = false;
+  // Force collisions so the test catches hash-only matching.
+  static uint64_t fnvHash64(const std::string& path) { return path.size(); }
+  int16_t findShortSpine(const std::string& href);
   std::unique_ptr<uint32_t[]> cumulativeSizes;
   uint16_t cumulativeSizeCount = 0;
 
   bool cacheCumulativeSizes = true;
-  void cacheSpineCumulativeSizes();
+  void cacheSpineCumulativeSizes(bool (*interrupted)() = nullptr);
   SpineEntry getSpineEntry(int index);
   size_t getSpineCumulativeSize(int index);
   TocEntry getTocEntry(int index);
@@ -172,6 +182,9 @@ void checkCumulativeScan(const uint16_t count, const bool withToc) {
   cache.cacheSpineCumulativeSizes();
   assert(!cache.cumulativeSizes && file.absoluteSeeks == 0);
   cache.cacheCumulativeSizes = true;
+  cache.cacheSpineCumulativeSizes([] { return true; });
+  assert(!cache.cumulativeSizes && !cache.cumulativeSizeCount && file.active);
+  file.absoluteSeeks = 0;
   cache.cacheSpineCumulativeSizes();
   if (count == 0 || count > MAX_CACHED_CUMULATIVE_SIZES) {
     assert(!cache.cumulativeSizes && file.absoluteSeeks == 0);
@@ -228,6 +241,23 @@ int main() {
     checkCumulativeScan(count, true);
   }
   checkInvalidCumulativeScan();
+  for (bool useHints : {false, true}) {
+    BookMetadataCache cache;
+    cache.spineCount = 4;
+    if (useHints) cache.spineHints = std::make_unique<BookMetadataCache::SpineHint[]>(4);
+    for (const char* name : {"one", "two", "three", "one"}) {
+      appendString(cache.spineFile, name);
+      append(cache.spineFile, uint32_t{0});
+      append(cache.spineFile, int16_t{-1});
+    }
+    assert(cache.findShortSpine("two") == 1);
+    assert(cache.hintedSpines == (useHints ? 2 : 0));
+    assert(cache.findShortSpine("three") == 2);
+    assert(cache.findShortSpine("one") == 0);
+    assert(cache.findShortSpine("missing") == -1 && !cache.buildIoFailure);
+    cache.spineFile.failSeek = true;
+    assert(cache.findShortSpine("one") == -1 && cache.buildIoFailure);
+  }
   FakeFile spineFile;
   appendString(spineFile, "Text/chapter.xhtml");
   append(spineFile, uint32_t{4096});
