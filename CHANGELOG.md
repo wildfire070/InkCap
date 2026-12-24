@@ -2,6 +2,7 @@
 
 ### Added
 
+- **Sync Books** now also fetches up to five recent remote EPUB positions, including books you have not opened on this reader yet. Open a matching book later, even offline, to choose whether to continue from the remote position (Discussion #1047).
 - Set up to two custom HTTP headers per OPDS server for catalogs protected by services like Cloudflare Access (adapted from CrossPoint #3016).
 - Use **Settings > System > Advanced > SD Debug Logging** to collect CrossInk logs on the SD card without USB serial. Recording stops after 30 minutes of awake use or when the log reaches its size limit.
 - Choose a separator for the top or bottom reader status bar without centering its items ([Discussion #1023](https://github.com/uxjulia/CrossInk/discussions/1023)).
@@ -22,13 +23,14 @@
 - On touch readers, outline the available targets in the EPUB Footnotes picker so it is clear where to tap (adapted from CrossPoint #4842).
 - On readers with PSRAM, reopen long EPUB chapters and return to your place sooner after changing fonts or spacing. Text stays in place while page counts update, and the status bars show estimates until pagination finishes.
 - On dual-core readers with PSRAM, prepare upcoming EPUB chapters in the background while you read.
-- Open and reopen EPUBs faster, especially books with many chapters, images or a long table of contents.
+- Open and reopen EPUBs faster, especially books with many chapters, images or a long table of contents. On supported displays, loading can start while the boot logo refreshes, and text pages can open with one fewer flash. Returning to Home skips the loading popup for a single new cover.
 - Start reading TXT files while the remaining pages are counted. TXT and XTC readers prepare sleep covers and update Recents after opening.
 - When a dictionary lookup misses, automatically look for alternative forms and label the match ([#1038](https://github.com/uxjulia/CrossInk/issues/1038)).
 - Reduce firmware size by sharing menu setup and removing unused UI styling code (adapted from CrossPoint #4916).
 
 ### Fixed
 
+- Resolve incoming EPUB reading positions through the same XHTML parser used for outgoing sync, including nested text and direct body text (adapted from CrossPoint #4897).
 - Include enclosed characters such as ㈱, ㉑, and ㋐ when converting CJK SD fonts from a source font that has them (adapted from CrossPoint #4906).
 - Keep the generated `My Clippings.txt` off Cover Grid Home. It can still be opened from Browse Files.
 - Smooth the edges of small caps in EPUBs when text anti-aliasing is on.
@@ -51,6 +53,10 @@
 - Keep installed TTF and OTF fonts from being treated as bitmap font updates in Font Downloads (adapted from CrossPoint #4915).
 - Open EPUB footnotes that use legacy named HTML anchors, including converted books (#1041).
 - Apply **Sunlight Fading Fix** starting with the first screen after boot or a font installation restart (#1043).
+- Keep SD system folders hidden consistently in file-transfer views without changing the Show Hidden Files option (adapted from CrossPoint #4922).
+- Avoid invalid pixel reads when upscaling JPEG illustrations in EPUBs (adapted from CrossPoint #4822).
+- Keep interrupted EPUB, TXT, and XTC cover generation from leaving incomplete cached covers (adapted from CrossPoint #4926).
+- Open folders on the first press when choosing a folder for **Prepare Books While Charging**.
 
 ## [v2.1.0] - 2026-12-22
 
