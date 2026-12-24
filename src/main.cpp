@@ -2048,6 +2048,15 @@ void setup() {
                        resume != BootResume::Network, useReaderRenderStack);
   logBootHeap("display and font resolver ready");
 
+  const auto resumeBook = [] {
+    // Mirrors the real Silent-resume routing decision below (ReaderBootGuard +
+    // Wake Destination), so this splash's "resuming" hint never disagrees with
+    // where the boot actually lands.
+    return !APP_STATE.openEpubPath.empty() && APP_STATE.lastSleepFromReader &&
+           !mappedInputManager.isPressed(MappedInputManager::Button::Back) && !ReaderBootGuard::armed() &&
+           SETTINGS.wakeBootMode != CrossPointSettings::WAKE_BOOT_HOME;
+  };
+
   switch (resume) {
     case BootResume::Silent:
       // Splash skipped: the routing block below picks the target activity; the
@@ -2105,7 +2114,8 @@ void setup() {
       }
       break;
     case BootResume::Splash:
-      activityManager.goToBoot();
+      activityManager.goToBoot(!pending_firmware_boot::pending() && !rebootedFromPanic && resumeBook() &&
+                               FsHelpers::hasEpubExtension(APP_STATE.openEpubPath));
       break;
   }
 
@@ -2200,9 +2210,7 @@ void setup() {
     // by network screens. Keep X3's existing full refresh behavior unchanged.
     const auto homeRefreshMode = gpio.deviceIsX3() ? HalDisplay::FULL_REFRESH : HalDisplay::HALF_REFRESH;
     activityManager.goHome(HomeMenuItem::NONE, homeRefreshMode);
-  } else if (APP_STATE.openEpubPath.empty() || !APP_STATE.lastSleepFromReader ||
-             mappedInputManager.isPressed(MappedInputManager::Button::Back) || ReaderBootGuard::armed() ||
-             SETTINGS.wakeBootMode == CrossPointSettings::WAKE_BOOT_HOME) {
+  } else if (!resumeBook()) {
     // Boot to home screen if no book is open, last sleep was not from reader, back button is held, reader activity
     // crashed (indicated by ReaderBootGuard still armed), or the user has set Wake Destination to Home Screen
     // A splashless wake keeps the retained sleep frame on the panel for the
