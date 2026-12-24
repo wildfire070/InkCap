@@ -671,6 +671,37 @@ struct EpubReaderCompletionSmokeTest {
       reader.relayoutWindow->visibleOffset = *anchor;
     }
     LOG_INF("SMOKE", "Current page painted before neighbors; queued next=%d", nextNeedsLayout);
+#if CROSSINK_APP_CAP_TOUCH
+    if (std::getenv("CROSSINK_SIMULATOR_RELAYOUT_EDGE_SWIPE")) {
+      // Exercise the actual reader input loop while the exact layout is still
+      // building, not just the page-navigation helper. A left-edge swipe is
+      // also recognized as Back, so it must remain a previous-page turn.
+      if (!mappedInputManager.hasTouch() || renderer.getOrientation() != GfxRenderer::LandscapeClockwise) return false;
+      SETTINGS.previousPageGesture = CrossPointSettings::TAP_AND_SWIPE;
+      SETTINGS.pageTurnGesture = CrossPointSettings::TAP_AND_SWIPE;
+      SETTINGS.disablePageTurnGestures = false;
+      auto* const window = reader.relayoutWindow.get();
+      lock.unlock();
+      const auto swipe = [&](const int from, const int to, const int expected) {
+        const int y = renderer.getScreenHeight() / 2;
+        mappedInputManager.simulatorClearInputFrame();
+        mappedInputManager.simulatorInjectTouchDown(from, y);
+        mappedInputManager.simulatorInjectTouchMove(to, y);
+        mappedInputManager.simulatorInjectTouchRelease(to, y);
+        reader.loop();
+        mappedInputManager.simulatorClearInputFrame();
+        RenderLock check;
+        return reader.relayoutWindow.get() == window && window->preview->currentPage == expected;
+      };
+      const int width = renderer.getScreenWidth();
+      if (!swipe(width - 5, width / 2, here + 1) || !swipe(5, width / 2, here)) {
+        LOG_ERR("SMOKE", "Landscape edge swipe did not page within the active reflow window");
+        return false;
+      }
+      LOG_INF("SMOKE", "Landscape CW forward and left-edge previous-page swipes kept the active reflow window");
+      return true;
+    }
+#endif
     if (std::getenv("CROSSINK_SIMULATOR_RELAYOUT_CHECKPOINT")) {
       const auto displayed = reader.relayoutWindow->preview->getVisibleTextOffsetForPage(here);
       const auto destination = reader.relayoutWindow->preview->getVisibleTextOffsetForPage(here + 1);
@@ -2465,6 +2496,8 @@ struct StatusBarFeatureSmokeTest {
       TxtReaderActivity reader(renderer, mappedInputManager,
                                std::make_unique<Txt>("/books/tap-routing.txt", "/.crosspoint"), 1);
       reader.totalPages = 20;
+      reader.initialized = true;
+      reader.pageOffsets.resize(reader.totalPages);
       int top, right, bottom, left;
       renderer.getOrientedViewableTRBL(&top, &right, &bottom, &left);
       const int topY = UITheme::getTopStatusBarY(renderer);
@@ -6316,7 +6349,7 @@ class SimulatorSmokeTest {
     std::filesystem::copy_file("fs_" + path, "fs_" + hidden);
 
     SETTINGS.menuNavigation = CrossPointSettings::MENU_NAV_DIRECTIONAL;
-    APP_STATE.chargePreparationFolder = leaf;
+    APP_STATE.chargePreparationFolder = "/books";
     activityManager.replaceActivity(std::make_unique<SettingsActivity>(renderer, mappedInputManager));
     activityManager.loop();
     const auto tap = [&](MappedInputManager::Button button) {
@@ -6350,7 +6383,15 @@ class SimulatorSmokeTest {
     for (int i = 0; i < 3; ++i) tap(MappedInputManager::Button::Confirm);
     openOptions();
     const auto* picker = dynamic_cast<FileBrowserActivity*>(activityManager.simulatorCurrentActivity());
-    if (!picker || picker->simulatorFolderPath() != leaf) fail("Could not open EPUB-only folder");
+    if (!picker || picker->simulatorFolderPath() != "/books") fail("Folder picker did not retain its starting folder");
+    // Confirm opens the popup selection on press; its release must not
+    // descend, but the first subsequent Open must enter the highlighted folder.
+    tap(MappedInputManager::Button::Confirm);
+    picker = dynamic_cast<FileBrowserActivity*>(activityManager.simulatorCurrentActivity());
+    if (!picker || picker->simulatorFolderPath() != "/books/Author") fail("First Open did not enter Author folder");
+    tap(MappedInputManager::Button::Confirm);
+    picker = dynamic_cast<FileBrowserActivity*>(activityManager.simulatorCurrentActivity());
+    if (!picker || picker->simulatorFolderPath() != leaf) fail("Open did not enter nested Series folder");
     capture("charging-book-only-folder");
     tap(MappedInputManager::Button::Right);
     if (APP_STATE.chargePreparationFolder != leaf || !activityManager.isCurrentActivityNamed("Settings"))
@@ -14263,7 +14304,9 @@ class SimulatorSmokeTest {
         if (!Storage.exists(bookPath)) {
           fail("Smoke test book is missing: %s", bookPath);
         }
-        if (landscapeReaderRequested()) {
+        if (std::getenv("CROSSINK_SIMULATOR_RELAYOUT_EDGE_SWIPE")) {
+          SETTINGS.orientation = CrossPointSettings::LANDSCAPE_CW;
+        } else if (landscapeReaderRequested()) {
           SETTINGS.orientation = CrossPointSettings::LANDSCAPE_CCW;
           LOG_INF("SMOKE", "Opening smoke reader in landscape");
         }

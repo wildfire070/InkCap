@@ -2041,6 +2041,15 @@ void setup() {
                        resume != BootResume::Network, useReaderRenderStack);
   logBootHeap("display and font resolver ready");
 
+  const auto resumeBook = [] {
+    // Mirrors the real Silent-resume routing decision below (ReaderBootGuard +
+    // Wake Destination), so this splash's "resuming" hint never disagrees with
+    // where the boot actually lands.
+    return !APP_STATE.openEpubPath.empty() && APP_STATE.lastSleepFromReader &&
+           !mappedInputManager.isPressed(MappedInputManager::Button::Back) && !ReaderBootGuard::armed() &&
+           SETTINGS.wakeBootMode != CrossPointSettings::WAKE_BOOT_HOME;
+  };
+
   switch (resume) {
     case BootResume::Silent:
       // Splash skipped: the routing block below picks the target activity; the
@@ -2098,7 +2107,8 @@ void setup() {
       }
       break;
     case BootResume::Splash:
-      activityManager.goToBoot();
+      activityManager.goToBoot(!pending_firmware_boot::pending() && !rebootedFromPanic && resumeBook() &&
+                               FsHelpers::hasEpubExtension(APP_STATE.openEpubPath));
       break;
   }
 
@@ -2193,17 +2203,13 @@ void setup() {
     // by network screens. Keep X3's existing full refresh behavior unchanged.
     const auto homeRefreshMode = gpio.deviceIsX3() ? HalDisplay::FULL_REFRESH : HalDisplay::HALF_REFRESH;
     activityManager.goHome(HomeMenuItem::NONE, homeRefreshMode);
-  } else if (APP_STATE.openEpubPath.empty() || !APP_STATE.lastSleepFromReader ||
-             mappedInputManager.isPressed(MappedInputManager::Button::Back) || ReaderBootGuard::armed() ||
-             SETTINGS.wakeBootMode == CrossPointSettings::WAKE_BOOT_HOME) {
+  } else if (!resumeBook()) {
     // Boot to home screen if no book is open, last sleep was not from reader, back button is held, reader activity
     // crashed (indicated by ReaderBootGuard still armed), or the user has set Wake Destination to Home Screen
     // A splashless wake keeps the retained sleep frame on the panel for the
     // reader to repaint over. Landing on home instead, home has to clear it.
     if (resume == BootResume::SplashlessWake) HomeActivity::notePanelHoldsRetainedFrame();
-    // Use the first Home paint to clean any retained sleep image without a restored baseline --
-    // on X4 that's SplashlessWake needing a ghosting clear (shouldClearX4WakeGhosting), on X3 it's
-    // x3WakeNeedsRefresh (3d815cf3, fix: clear X3 sleep image on wake to Home).
+    // Use the first Home paint to clean any retained sleep image without a restored baseline.
     const auto homeRefreshMode = x3WakeNeedsRefresh || (resume == BootResume::SplashlessWake &&
                                                         shouldClearX4WakeGhosting() && !x4WakeCanFastPaint)
                                      ? HalDisplay::HALF_REFRESH

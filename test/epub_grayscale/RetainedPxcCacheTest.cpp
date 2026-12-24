@@ -28,7 +28,7 @@ struct SeedContext {
   std::vector<uint8_t> bytes;
 };
 
-bool seedCache(void* context, const char*, const int, const int, const char* destination) {
+bool seedCache(void* context, const char*, const int, const int, const char* destination, Print*) {
   auto& seed = *static_cast<SeedContext*>(context);
   ++seed.calls;
   Storage.put(destination, seed.bytes);
@@ -222,6 +222,41 @@ TEST_F(RetainedPxcCacheTest, RegeneratingTheSamePathInvalidatesRetainedPixels) {
   EXPECT_NE(renderer.bw, stalePixels);
   EXPECT_EQ(Storage.data(cachePath).readBytes - bytesBeforeReload,
             4u + static_cast<size_t>((width + 3) / 4) * height);
+}
+
+TEST_F(RetainedPxcCacheTest, FirstBaseMatchesPublishedPixelsAndRejectsIncompletePreviews) {
+  constexpr int width = 37, height = 21;
+  for (bool external : {false, true}) {
+    for (int scenario = 0; scenario < 4; ++scenario) {
+      ImageBlock::clearSessionRenderFailures();
+      fakeheap::reset(external);
+      Storage.reset();
+      if (scenario == 3) {
+        fakeheap::internal.largest = 0;
+        fakeheap::external.largest = 0;
+      }
+      auto seed = [](void* context, const char*, int w, int h, const char* destination, Print* preview) {
+        const int mode = *static_cast<int*>(context);
+        const auto pixels = cache(w, h, mode == 1 || mode == 2 ? 1 : 0);
+        const int stride = (w + 3) / 4;
+        for (int row = 0; row < h - (mode == 1); ++row)
+          if (!preview->write(pixels.data() + 4 + stride * row, stride)) break;
+        Storage.put(destination, cache(w, h));
+        return mode != 2;
+      };
+      ImageBlock::setExtractor(&scenario, nullptr, seed);
+      ImageBlock image("first.png", "source.png", width, height);
+      image.prepareCache(true);
+      GfxRenderer renderer(64, 64);
+      renderer.clearScreen(255);
+      ASSERT_TRUE(image.render(renderer, 0, 0, true));
+      EXPECT_EQ(Storage.data("first_gray_v4.pxc").readBytes == 0, scenario == 0);
+      const auto painted = renderer.bw;
+      ImageBlock::releaseSessionPixelCache();
+      render(renderer, "first_gray_v4.pxc", width, height);
+      EXPECT_EQ(renderer.bw, painted);
+    }
+  }
 }
 
 TEST_F(RetainedPxcCacheTest, MonochromePreflightNeverSeedsGrayOptimizerPixels) {
