@@ -1,0 +1,3 @@
+build/
+# what apps write when run on the fixtures
+fixtures/*/app/
