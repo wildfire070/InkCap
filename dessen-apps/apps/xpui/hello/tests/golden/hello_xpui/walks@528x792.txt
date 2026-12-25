@@ -1,0 +1,10 @@
+root root waiting
+back root [exit 0]
+confirm root [exit 0]
+next root [exit 0]
+previous root [exit 0]
+x3-root root waiting
+x3-back root [exit 0]
+tap root [exit 0]
+swipe-up root [exit 0]
+swipe-left root [exit 0]

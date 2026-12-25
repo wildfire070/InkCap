@@ -1,0 +1,59 @@
+# Dice: pick a die with the keys or by tapping it; Confirm or a tap rolls.
+app = dice_xpui
+# Not `bar`: like the C original, the screen has a caption line and no bar.
+standards = taps actions
+# The A4's 552x768 and the X3's 528x792 beside dsn's default sizes: their
+# goldens sit beside the 480x800 ones.
+sizes = 480x800 800x480 552x768 528x792 1448x1072
+
+walk root expect="No rolls yet" :
+# No bar: the caption in the small face, the dice under it, then the result.
+check "Dice: tap a die to roll" is font=small
+check "d4" below "Dice: tap a die to roll"
+check "d4" left of "d6"
+check "No rolls yet." below "d100"
+check "No rolls yet." aligned left with "Dice: tap a die to roll"
+walk roll expect="Rolled d20" : c
+# The line, the number in big digits under it, then the rolls so far.
+check "Rolled d20: critical fail." below "d20"
+check "Rolled d20: critical fail." is font=small
+check "1" is font=digits
+check "1" below "Rolled d20: critical fail."
+check "Last:  d20=1" below "1"
+check "Last:  d20=1" aligned left with "Rolled d20: critical fail."
+check not "No rolls yet." is shown
+walk roll-again expect="d20=3  d20=1" : c c
+walk next-die : n
+walk next-die-roll expect="Rolled d100" : n c
+walk prev-wraps : p
+walk last-die-roll expect="Rolled d12" : p c
+# Picking another die clears the result; the rolls before it come back with
+# the next roll.
+walk move-after-roll expect="No rolls yet." : c n
+check not "Last:  d20=1" is shown
+# Five rolls: the most the line of past rolls keeps.
+walk five-d100 expect="d100=11  d100=1" : n c c c c c
+check "67" is font=digits
+check "Last:  d100=67  d100=72  d100=91  d100=11  d100=1" below "67"
+walk tap-d6 board=touch expect="Rolled d6" : @d6
+walk tap-d100 board=touch expect="Rolled d100" : @d100
+walk back : b
+# A tap on the result rolls the same die again; the result is digits, not text.
+walk tap-result-rerolls board=touch sizes=480x800,552x768 expect="d20=3  d20=1" : @d20 t270,416
+walk tap-result-rerolls board=touch sizes=800x480 expect="d20=3  d20=1" : @d20 t442,330
+walk tap-result-rerolls board=touch sizes=1448x1072 expect="d20=3  d20=1" : @d20 t818,556
+# Before any roll, a tap under the dice rolls the picked die.
+walk tap-under-dice board=touch sizes=480x800,552x768 expect="Rolled d20" : t240,500
+walk tap-under-dice board=touch sizes=800x480 expect="Rolled d20" : t400,300
+walk tap-under-dice board=touch sizes=1448x1072 expect="Rolled d20" : t724,600
+# The Xteink X3 (528x792) has keys only: every screen the keys reach, on the
+# buttons board.
+walk x3-root board=buttons sizes=528x792 expect="No rolls yet" :
+walk x3-roll board=buttons sizes=528x792 expect="Rolled d20" : c
+walk x3-roll-again board=buttons sizes=528x792 expect="d20=3  d20=1" : c c
+walk x3-next-die board=buttons sizes=528x792 : n
+walk x3-next-die-roll board=buttons sizes=528x792 expect="Rolled d100" : n c
+walk x3-prev-wraps board=buttons sizes=528x792 : p
+walk x3-last-die-roll board=buttons sizes=528x792 expect="Rolled d12" : p c
+walk x3-five-d100 board=buttons sizes=528x792 expect="d100=11  d100=1" : n c c c c c
+walk x3-back board=buttons sizes=528x792 : b

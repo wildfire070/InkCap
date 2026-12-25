@@ -1,0 +1,17 @@
+[package]
+name = "readstats-logic"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+# A member of the repository's host workspace of unit tests, not of the
+# riscv apps workspace (apps/xpui) this folder sits in.
+workspace = "../../../../../tests/xpui/unit"
+
+[lints]
+workspace = true
+
+[dependencies]
+dessen.workspace = true
+# For `xpui::join!`, which the formats use; nothing of XPUI's views.
+xpui = { git = "https://github.com/XPUI-Framework/xpui-framework", branch = "main" }

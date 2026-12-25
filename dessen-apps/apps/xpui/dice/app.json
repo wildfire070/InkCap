@@ -1,0 +1,9 @@
+{
+  "title": "Dice",
+  "description": "A polyhedral dice roller for tabletop games, from d4 to d100",
+  "id": "org.freeink.dice",
+  "version": "0.1.0",
+  "website": "https://github.com/Free-Ink/dessen-apps/tree/main/apps/xpui/dice",
+  "authors": ["FreeInk contributors"],
+  "icon": "dice_xpui.png"
+}

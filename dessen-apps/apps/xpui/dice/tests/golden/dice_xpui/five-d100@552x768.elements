@@ -1,0 +1,10 @@
+text 16,16 120x18 | Dice: tap a die to roll
+text 16,632 301x18 | Last:  d100=67  d100=72  d100=91  d100=11  d100=1
+text 16,384 69x18 | Rolled d100
+text 414,174 22x18 | d10
+text 284,332 29x18 | d100
+text 24,332 22x18 | d12
+text 154,332 22x18 | d20
+text 24,174 15x18 | d4
+text 154,174 15x18 | d6
+text 284,174 15x18 | d8

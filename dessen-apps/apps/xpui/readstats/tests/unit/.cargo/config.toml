@@ -1,0 +1,4 @@
+# The unit tests run on the computer, not the reader: this overrides the
+# riscv target of ../../../.cargo/config.toml when they are run from here.
+[build]
+target = "host-tuple"

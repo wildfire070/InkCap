@@ -1,0 +1,70 @@
+# Sudoku: the puzzle is made on the device (seeded, so the same one every
+# run). The cursor starts on the centre (cell 40, a clue); cell 41, one step
+# on, is blank in this puzzle. Next moves the cursor one cell.
+app = sudoku_xpui
+# Not `bar`: like the C original, the screen has a title line and no bar.
+standards = taps actions
+# The A4's 552x768 and the X3's 528x792 beside dsn's default sizes: their
+# goldens sit beside the 480x800 ones.
+sizes = 480x800 800x480 552x768 528x792 1448x1072
+
+walk root expect="51 cells left" :
+# No bar: the title in the small face, the board and the pad under it, and
+# the status line under the pad, level with the title.
+check "Sudoku" is font=small
+check "51 cells left. Tap a cell, then a number." is font=small
+check "51 cells left. Tap a cell, then a number." below "Sudoku"
+check "51 cells left. Tap a cell, then a number." aligned left with "Sudoku"
+walk root-touch board=touch expect="51 cells left" :
+walk move : n
+walk move-row : n n n n n n n n n
+walk wraps : p
+walk step-given-does-nothing expect="51 cells left" : c
+walk step-blank expect="50 cells left" : n c
+check "50 cells left. Tap a cell, then a number." aligned left with "Sudoku"
+walk step-blank-twice expect="50 cells left" : n c c
+walk step-to-blank expect="51 cells left" : n c c c c c c c c c c
+walk back : b
+# Taps: cell 41, then the 5 on the pad, then the cross, at each size's
+# layout (the C original's). The board and pad are drawn, not text, so these
+# are pixels; expect= catches a miss.
+walk tap-cell board=touch sizes=480x800 : t288,268
+walk tap-cell board=touch sizes=800x480 : t436,210
+walk tap-cell board=touch sizes=1448x1072 : t818,475
+walk tap-cell board=touch sizes=552x768 : t332,304
+walk tap-cell-5 board=touch sizes=480x800 expect="50 cells left" : t288,268 t217,525
+walk tap-cell-5 board=touch sizes=800x480 expect="50 cells left" : t436,210 t382,402
+walk tap-cell-5 board=touch sizes=1448x1072 expect="50 cells left" : t818,475 t678,959
+walk tap-cell-5 board=touch sizes=552x768 expect="50 cells left" : t332,304 t248,600
+walk tap-erase board=touch sizes=480x800 expect="51 cells left" : t288,268 t217,525 t437,525
+walk tap-erase board=touch sizes=800x480 expect="51 cells left" : t436,210 t382,402 t542,402
+walk tap-erase board=touch sizes=1448x1072 expect="51 cells left" : t818,475 t678,959 t1103,959
+walk tap-erase board=touch sizes=552x768 expect="51 cells left" : t332,304 t248,600 t503,600
+# Every blank filled with the keys, from cell 40 on, wrapping: the keys are
+# those of the user's tools/sudoku_walk.py (a solver for this seeded
+# puzzle). --wrong puts 7 in cell 41, where the solution has 6.
+walk full-wrong expect="Full, but something is wrong." : n c c c c c c c n n n c c c c c n n c c n n c n c c c c c c c c c n c c c c c c c n c c c c c c n c c c n c c c c c c c c n n c c c n c c c c c c c c n c c c c c c c n n n c c c c c c c c c n n c c c c c c n c c c c c c n c c c c c c c c c n n n c c c c c c c c n c c c n c c c c n c c c c c n c c c c c c c n c c c c c c c n c c c c n c c c c c n n c n n n c c c c c c c c n c c n n c c c c c n c c c c c c c n c c c n n n n c c n n c c c c n c c c c c c c c n n c c c c c c c c c n c c c c c c c n c c c c c n n c c c c c c n c c c n c c c n c n n c c c c n n c c c c c c c c n c c c c c n c c c c c c c n n n n n c c c c c n c c c c n c c n c c c c c c c n c c c c c c c c c n n c n n c c c c c c c c c
+check "Full, but something is wrong." aligned left with "Sudoku"
+check not "0 cells left. Tap a cell, then a number." is shown
+walk solved expect="Solved! Tap or Confirm for a new puzzle." : n c c c c c c n n n c c c c c n n c c n n c n c c c c c c c c c n c c c c c c c n c c c c c c n c c c n c c c c c c c c n n c c c n c c c c c c c c n c c c c c c c n n n c c c c c c c c c n n c c c c c c n c c c c c c n c c c c c c c c c n n n c c c c c c c c n c c c n c c c c n c c c c c n c c c c c c c n c c c c c c c n c c c c n c c c c c n n c n n n c c c c c c c c n c c n n c c c c c n c c c c c c c n c c c n n n n c c n n c c c c n c c c c c c c c n n c c c c c c c c c n c c c c c c c n c c c c c n n c c c c c c n c c c n c c c n c n n c c c c n n c c c c c c c c n c c c c c n c c c c c c c n n n n n c c c c c n c c c c n c c n c c c c c c c n c c c c c c c c c n n c n n c c c c c c c c c
+check "Solved! Tap or Confirm for a new puzzle." is font=small
+check "Solved! Tap or Confirm for a new puzzle." aligned left with "Sudoku"
+# Solved, the keys no longer move the cursor or change a cell.
+walk solved-keys-stay expect="Solved! Tap or Confirm for a new puzzle." : n c c c c c c n n n c c c c c n n c c n n c n c c c c c c c c c n c c c c c c c n c c c c c c n c c c n c c c c c c c c n n c c c n c c c c c c c c n c c c c c c c n n n c c c c c c c c c n n c c c c c c n c c c c c c n c c c c c c c c c n n n c c c c c c c c n c c c n c c c c n c c c c c n c c c c c c c n c c c c c c c n c c c c n c c c c c n n c n n n c c c c c c c c n c c n n c c c c c n c c c c c c c n c c c n n n n c c n n c c c c n c c c c c c c c n n c c c c c c c c c n c c c c c c c n c c c c c n n c c c c c c n c c c n c c c n c n n c c c c n n c c c c c c c c n c c c c c n c c c c c c c n n n n n c c c c c n c c c c n c c n c c c c c c c n c c c c c c c c c n n c n n c c c c c c c c c n p
+# Solved, Confirm or a tap anywhere makes a new puzzle.
+walk new-puzzle expect="cells left" : n c c c c c c n n n c c c c c n n c c n n c n c c c c c c c c c n c c c c c c c n c c c c c c n c c c n c c c c c c c c n n c c c n c c c c c c c c n c c c c c c c n n n c c c c c c c c c n n c c c c c c n c c c c c c n c c c c c c c c c n n n c c c c c c c c n c c c n c c c c n c c c c c n c c c c c c c n c c c c c c c n c c c c n c c c c c n n c n n n c c c c c c c c n c c n n c c c c c n c c c c c c c n c c c n n n n c c n n c c c c n c c c c c c c c n n c c c c c c c c c n c c c c c c c n c c c c c n n c c c c c c n c c c n c c c n c n n c c c c n n c c c c c c c c n c c c c c n c c c c c c c n n n n n c c c c c n c c c c n c c n c c c c c c c n c c c c c c c c c n n c n n c c c c c c c c c c
+check not "Solved! Tap or Confirm for a new puzzle." is shown
+walk new-puzzle-tap board=both expect="cells left" : n c c c c c c n n n c c c c c n n c c n n c n c c c c c c c c c n c c c c c c c n c c c c c c n c c c n c c c c c c c c n n c c c n c c c c c c c c n c c c c c c c n n n c c c c c c c c c n n c c c c c c n c c c c c c n c c c c c c c c c n n n c c c c c c c c n c c c n c c c c n c c c c c n c c c c c c c n c c c c c c c n c c c c n c c c c c n n c n n n c c c c c c c c n c c n n c c c c c n c c c c c c c n c c c n n n n c c n n c c c c n c c c c c c c c n n c c c c c c c c c n c c c c c c c n c c c c c n n c c c c c c n c c c n c c c n c n n c c c c n n c c c c c c c c n c c c c c n c c c c c c c n n n n n c c c c c n c c c c n c c n c c c c c c c n c c c c c c c c c n n c n n c c c c c c c c c @"Solved! Tap or Confirm for a new puzzle."
+
+# The Xteink X3 (528x792) has keys only: every screen the keys reach, on the
+# buttons board.
+walk x3-root board=buttons sizes=528x792 expect="51 cells left" :
+walk x3-move board=buttons sizes=528x792 : n
+walk x3-move-row board=buttons sizes=528x792 : n n n n n n n n n
+walk x3-wraps board=buttons sizes=528x792 : p
+walk x3-step-blank board=buttons sizes=528x792 expect="50 cells left" : n c
+walk x3-step-blank-twice board=buttons sizes=528x792 expect="50 cells left" : n c c
+walk x3-full-wrong board=buttons sizes=528x792 expect="Full, but something is wrong." : n c c c c c c c n n n c c c c c n n c c n n c n c c c c c c c c c n c c c c c c c n c c c c c c n c c c n c c c c c c c c n n c c c n c c c c c c c c n c c c c c c c n n n c c c c c c c c c n n c c c c c c n c c c c c c n c c c c c c c c c n n n c c c c c c c c n c c c n c c c c n c c c c c n c c c c c c c n c c c c c c c n c c c c n c c c c c n n c n n n c c c c c c c c n c c n n c c c c c n c c c c c c c n c c c n n n n c c n n c c c c n c c c c c c c c n n c c c c c c c c c n c c c c c c c n c c c c c n n c c c c c c n c c c n c c c n c n n c c c c n n c c c c c c c c n c c c c c n c c c c c c c n n n n n c c c c c n c c c c n c c n c c c c c c c n c c c c c c c c c n n c n n c c c c c c c c c
+walk x3-solved board=buttons sizes=528x792 expect="Solved! Tap or Confirm for a new puzzle." : n c c c c c c n n n c c c c c n n c c n n c n c c c c c c c c c n c c c c c c c n c c c c c c n c c c n c c c c c c c c n n c c c n c c c c c c c c n c c c c c c c n n n c c c c c c c c c n n c c c c c c n c c c c c c n c c c c c c c c c n n n c c c c c c c c n c c c n c c c c n c c c c c n c c c c c c c n c c c c c c c n c c c c n c c c c c n n c n n n c c c c c c c c n c c n n c c c c c n c c c c c c c n c c c n n n n c c n n c c c c n c c c c c c c c n n c c c c c c c c c n c c c c c c c n c c c c c n n c c c c c c n c c c n c c c n c n n c c c c n n c c c c c c c c n c c c c c n c c c c c c c n n n n n c c c c c n c c c c n c c n c c c c c c c n c c c c c c c c c n n c n n c c c c c c c c c
+walk x3-new-puzzle board=buttons sizes=528x792 expect="cells left" : n c c c c c c n n n c c c c c n n c c n n c n c c c c c c c c c n c c c c c c c n c c c c c c n c c c n c c c c c c c c n n c c c n c c c c c c c c n c c c c c c c n n n c c c c c c c c c n n c c c c c c n c c c c c c n c c c c c c c c c n n n c c c c c c c c n c c c n c c c c n c c c c c n c c c c c c c n c c c c c c c n c c c c n c c c c c n n c n n n c c c c c c c c n c c n n c c c c c n c c c c c c c n c c c n n n n c c n n c c c c n c c c c c c c c n n c c c c c c c c c n c c c c c c c n c c c c c n n c c c c c c n c c c n c c c n c n n c c c c n n c c c c c c c c n c c c c c n c c c c c c c n n n n n c c c c c n c c c c n c c n c c c c c c c n c c c c c c c c c n n c n n c c c c c c c c c c
+walk x3-back board=buttons sizes=528x792 : b

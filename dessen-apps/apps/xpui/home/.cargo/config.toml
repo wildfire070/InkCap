@@ -1,0 +1,9 @@
+# Recents' own flags, appended to ../../.cargo/config.toml's when it is
+# built from this folder (`dsn build`, `cargo build --release`): LLVM's
+# smaller inlining threshold, as dsn's app template sets it, so XPUI's
+# generic code is called rather than copied. It pays for part of the eight
+# rows a tall screen shows, inside the 61,440 B every board without PSRAM
+# gives an app.
+
+[target.riscv32im-unknown-none-elf]
+rustflags = ["-C", "llvm-args=-inline-threshold=23"]

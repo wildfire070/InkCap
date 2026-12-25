@@ -1,0 +1,9 @@
+{
+  "title": "Lights Out",
+  "description": "A puzzle: flip a square and its neighbours until the whole board is white",
+  "id": "org.freeink.lightsout",
+  "version": "0.1.0",
+  "website": "https://github.com/Free-Ink/dessen-apps/tree/main/apps/xpui/lightsout",
+  "authors": ["FreeInk contributors"],
+  "icon": "lightsout_xpui.png"
+}

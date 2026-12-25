@@ -1,0 +1,7 @@
+# Read by every cargo build under this folder: the apps (apps/xpui) and their
+# unit tests (tests/xpui/unit).
+#
+# Building against local checkouts of dessen, xpui, xpui-chrome or
+# xpui-backends: put a `[patch]` table in .cargo/local.toml (ignored by git;
+# see local.toml.example). Without the file the git dependencies are used.
+include = [{ path = "local.toml", optional = true }]

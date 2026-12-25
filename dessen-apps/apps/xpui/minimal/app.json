@@ -1,0 +1,10 @@
+{
+  "title": "Minimal",
+  "description": "A simple home screen: a centred menu that opens your last book, the Library, Files, Dice and Settings",
+  "id": "org.freeink.minimal",
+  "version": "0.1.0",
+  "website": "https://github.com/Free-Ink/dessen-apps/tree/main/apps/xpui/minimal",
+  "authors": ["FreeInk contributors"],
+  "icon": "minimal_xpui.png",
+  "home": true
+}

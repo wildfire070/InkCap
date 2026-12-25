@@ -1,0 +1,10 @@
+{
+  "title": "Recents",
+  "description": "A Home screen with the books you opened and added last, their covers and progress, and the reader's own screens a tap away",
+  "id": "org.freeink.home",
+  "version": "0.1.0",
+  "website": "https://github.com/Free-Ink/dessen-apps/tree/main/apps/xpui/home",
+  "authors": ["FreeInk contributors"],
+  "icon": "home_xpui.png",
+  "home": true
+}

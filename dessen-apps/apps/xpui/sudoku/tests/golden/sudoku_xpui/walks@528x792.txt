@@ -1,0 +1,25 @@
+root root waiting
+root-touch root waiting
+move move waiting
+move-row move-row waiting
+wraps wraps waiting
+step-given-does-nothing root waiting
+step-blank step-blank waiting
+step-blank-twice step-blank-twice waiting
+step-to-blank move waiting
+back root [exit 0]
+full-wrong full-wrong waiting
+solved solved waiting
+solved-keys-stay solved waiting
+new-puzzle new-puzzle waiting
+new-puzzle-tap new-puzzle waiting
+x3-root root waiting
+x3-move move waiting
+x3-move-row move-row waiting
+x3-wraps wraps waiting
+x3-step-blank step-blank waiting
+x3-step-blank-twice step-blank-twice waiting
+x3-full-wrong full-wrong waiting
+x3-solved solved waiting
+x3-new-puzzle new-puzzle waiting
+x3-back root [exit 0]
