@@ -1247,6 +1247,9 @@ inline std::vector<SettingInfo> buildSystemDeviceSettingsList(const std::vector<
   settings.push_back(SettingInfo::Action(StrId::STR_FILENAME_FALLBACK_FONT, SettingAction::FilenameFallbackFont));
 #endif
   settings.push_back(SettingInfo::Action(StrId::STR_KEYBOARD_LAYOUTS, SettingAction::KeyboardLayouts));
+#if CROSSPOINT_DESSEN_APPS
+  settings.push_back(SettingInfo::Action(StrId::STR_HOME_LAUNCHER, SettingAction::HomeApp));
+#endif
   if (halClock.isAvailable()) {
     addSettingByName(settings, allSettings, StrId::STR_CLOCK_FORMAT);
     addSettingByName(settings, allSettings, StrId::STR_CLOCK_UTC_OFFSET);
