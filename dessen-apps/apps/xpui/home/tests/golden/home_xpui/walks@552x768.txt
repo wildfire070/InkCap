@@ -1,0 +1,52 @@
+root root waiting
+range root waiting
+started started waiting
+started-unread started-unread waiting
+root-buttons root waiting
+root-touch root waiting
+next next waiting
+next-next next-next waiting
+next-end next-end waiting
+page-up root waiting
+page-up-down root waiting
+page-left root waiting
+open-first root [launch reader /books/dune.epub]
+open-second next [launch reader /books/hyperion.epub]
+open-past-end next-end [launch home 0]
+back-files root [launch browser ]
+tap-book next [launch reader /books/hyperion.epub]
+tap-plugins tap-plugins [launch home 2]
+tap-row-end-a4 next-next [launch reader /books/neuromancer.epub]
+tap-settings-a4 tap-settings-a4 [launch home 5]
+empty empty waiting
+empty-buttons empty waiting
+empty-back empty [launch browser ]
+full full waiting
+full-buttons full waiting
+full-page-two-four full-page-two-four waiting
+full-last-four full-last-four waiting
+full-open-last full-last-four [launch reader /books/long-12-and-another-and-another-and-another-and-another-and-another-and-another-and-another-and-another-and-another-and-another-and-another-and-another-and-another-and-another-and-another-and-another-and-another-and-another-and-another-and-another-and-another-and-another-and-another-and-another-and-another-and-another-and-another-and-another-and-another-and-another-and-another-and-another-and-another-and-another-and-another-and-another-and-another-and-another-and-another-and-another-and-another.epub]
+covers covers waiting
+covers-next covers-next waiting
+shelf-120-open shelf-120-open [launch reader /books/book-098.epub]
+shelf-120-end-four shelf-120-end-four waiting
+shelf-120-back-four shelf-120-back-four waiting
+up-settings tap-settings-a4 waiting
+bar-down tap-plugins waiting
+bar-up bar-up waiting
+bar-settings-down root waiting
+bar-open-settings tap-settings-a4 [launch home 5]
+bar-open-opds bar-open-opds [launch home 3]
+bar-files-full bar-files-full waiting
+bar-page-one full waiting
+bar-last-page-four bar-last-page-four waiting
+empty-next empty-next waiting
+empty-wrap-up empty-wrap-up waiting
+empty-wrap-down empty waiting
+empty-round empty waiting
+empty-up-up empty-up-up waiting
+empty-open empty [launch home 0]
+empty-open-transfer empty-up-up [launch home 4]
+empty-look-again empty waiting
+empty-look-again-bar empty-next waiting
+empty-tap-plugins empty-tap-plugins [launch home 2]

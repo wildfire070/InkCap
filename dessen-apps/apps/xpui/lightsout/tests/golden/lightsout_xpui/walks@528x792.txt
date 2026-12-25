@@ -1,0 +1,24 @@
+root root waiting
+root-touch root waiting
+move move waiting
+move-back root waiting
+prev-wraps prev-wraps waiting
+press press waiting
+move-press move-press waiting
+press-twice-undoes press-twice-undoes waiting
+tap tap waiting
+solved solved waiting
+solved-keys-stay solved waiting
+next-level next-level waiting
+next-level-tap next-level waiting
+next-level-tap-board next-level waiting
+back root [exit 0]
+x3-root root waiting
+x3-move move waiting
+x3-prev-wraps prev-wraps waiting
+x3-press press waiting
+x3-move-press move-press waiting
+x3-press-twice-undoes press-twice-undoes waiting
+x3-solved solved waiting
+x3-next-level next-level waiting
+x3-back root [exit 0]

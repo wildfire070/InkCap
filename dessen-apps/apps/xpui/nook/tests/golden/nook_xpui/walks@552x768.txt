@@ -1,0 +1,11 @@
+root root waiting
+help help waiting
+help-arrow-back help-arrow-back waiting
+help-back help-arrow-back waiting
+plant plant waiting
+ask-new ask-new waiting
+keep-playing keep-playing waiting
+ask-back keep-playing waiting
+new-shelf new-shelf waiting
+solved solved waiting
+next-shelf next-shelf waiting

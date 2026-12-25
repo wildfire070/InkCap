@@ -1,0 +1,10 @@
+text 16,16 120x18 | Dice: tap a die to roll
+text 16,572 63x18 | Last:  d6=1
+text 16,348 55x18 | Rolled d6
+text 360,156 22x18 | d10
+text 248,296 29x18 | d100
+text 24,296 22x18 | d12
+text 136,296 22x18 | d20
+text 24,156 15x18 | d4
+text 136,156 15x18 | d6
+text 248,156 15x18 | d8

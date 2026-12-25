@@ -1,0 +1,21 @@
+root root waiting
+roll roll waiting
+roll-again roll-again waiting
+next-die next-die waiting
+next-die-roll next-die-roll waiting
+prev-wraps prev-wraps waiting
+last-die-roll last-die-roll waiting
+move-after-roll next-die waiting
+five-d100 five-d100 waiting
+tap-d6 tap-d6 waiting
+tap-d100 next-die-roll waiting
+back root [exit 0]
+x3-root root waiting
+x3-roll roll waiting
+x3-roll-again roll-again waiting
+x3-next-die next-die waiting
+x3-next-die-roll next-die-roll waiting
+x3-prev-wraps prev-wraps waiting
+x3-last-die-roll last-die-roll waiting
+x3-five-d100 five-d100 waiting
+x3-back root [exit 0]

@@ -1,0 +1,9 @@
+{
+  "title": "Sudoku",
+  "description": "Generated puzzles, each with exactly one solution: tap a cell, then a number",
+  "id": "org.freeink.sudoku",
+  "version": "0.1.0",
+  "website": "https://github.com/Free-Ink/dessen-apps/tree/main/apps/xpui/sudoku",
+  "authors": ["FreeInk contributors"],
+  "icon": "sudoku_xpui.png"
+}
