@@ -841,6 +841,45 @@ void SettingsActivity::openFilenameFontPicker() {
 #endif
 }
 
+#if CROSSPOINT_DESSEN_APPS
+// Settings > System > Device > Home Launcher: picks a dessen app (one whose
+// plugin manifest.json declares "home": true) to replace the built-in Home
+// screen, or "Default (CrossPoint)" to go back to it. Immediate commit (no
+// deferred-apply/rollback like the UI font picker above) -- nothing needs
+// loading or validating here, the effect only happens later, the next time
+// Home is actually entered.
+void SettingsActivity::openHomeAppPicker() {
+  RenderLock lock(*this);
+  optionPopup.clear();
+  homeApps = scanHomeApps();
+  int selected = 0;
+  for (size_t i = 0; i < homeApps.size(); ++i) {
+    if (homeApps[i].appPath == SETTINGS.customHomeApp) selected = static_cast<int>(i) + 1;
+  }
+  optionPopup.showBorrowed(
+      StrId::STR_HOME_LAUNCHER,
+      OptionLabels(&homeApps, homeApps.size() + 1,
+                   [](const void* owner, size_t i) -> const char* {
+                     if (i == 0) return tr(STR_HOME_LAUNCHER_DEFAULT);
+                     return (*static_cast<const std::vector<HomeApp>*>(owner))[i - 1].title.c_str();
+                   }),
+      selected,
+      [this](int index) {
+        RenderLock innerLock(*this);
+        if (index <= 0 || static_cast<size_t>(index) > homeApps.size()) {
+          SETTINGS.customHomeApp[0] = '\0';
+        } else {
+          std::strncpy(SETTINGS.customHomeApp, homeApps[static_cast<size_t>(index) - 1].appPath.c_str(),
+                       sizeof(SETTINGS.customHomeApp) - 1);
+          SETTINGS.customHomeApp[sizeof(SETTINGS.customHomeApp) - 1] = '\0';
+        }
+        SETTINGS.saveToFile();
+        requestUpdate();
+      });
+  requestUpdate();
+}
+#endif
+
 void SettingsActivity::openLanguagePicker() {
   RenderLock lock(*this);
   optionPopup.clear();
@@ -1870,6 +1909,11 @@ void SettingsActivity::toggleCurrentSetting() {
       case SettingAction::FilenameFallbackFont:
         openFilenameFontPicker();
         break;
+#if CROSSPOINT_DESSEN_APPS
+      case SettingAction::HomeApp:
+        openHomeAppPicker();
+        break;
+#endif
       case SettingAction::ManageHyphenation:
         if (auto manager = makeUniqueNoThrow<HyphenationManagerActivity>(renderer, mappedInput)) {
           startActivityForResult(std::move(manager), [](const ActivityResult&) {});
@@ -2083,6 +2127,21 @@ std::string SettingsActivity::settingValueText(const SettingInfo& setting) {
   if (setting.type == SettingType::ACTION && setting.action == SettingAction::FilenameFallbackFont) {
     return SETTINGS.filenameFallbackFont[0] ? SETTINGS.filenameFallbackFont : tr(STR_NONE_OPT);
   }
+#if CROSSPOINT_DESSEN_APPS
+  if (setting.type == SettingType::ACTION && setting.action == SettingAction::HomeApp) {
+    if (SETTINGS.customHomeApp[0] == '\0') return tr(STR_HOME_LAUNCHER_DEFAULT);
+    // Shows the plugin folder name, not its manifest.json title -- this
+    // function is called for every visible row on every render of the whole
+    // list (see the "Values are built per render" comment below), so unlike
+    // the picker below (which scans once, when it opens), this row must not
+    // do a fresh SD scan + manifest read on every redraw just to look pretty.
+    const std::string path = SETTINGS.customHomeApp;
+    const size_t fileSlash = path.find_last_of('/');
+    const std::string dir = fileSlash == std::string::npos ? path : path.substr(0, fileSlash);
+    const size_t dirSlash = dir.find_last_of('/');
+    return dirSlash == std::string::npos ? dir : dir.substr(dirSlash + 1);
+  }
+#endif
   if (setting.type == SettingType::ACTION && setting.action == SettingAction::Language) {
     return I18N.getName();
   }
