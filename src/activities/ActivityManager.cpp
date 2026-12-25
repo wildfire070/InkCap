@@ -60,6 +60,10 @@
 #include "util/BatteryDiagnosticLog.h"
 #include "util/FrontlightPanelActivity.h"
 #include "util/FullScreenMessageActivity.h"
+#if CROSSPOINT_DESSEN_APPS
+#include "plugins/DessenAppActivity.h"
+#include "util/PluginLocations.h"
+#endif
 #include "util/PluginEvents.h"
 #include "util/SwipeAdjustment.h"
 #include "util/TwoFingerSwipe.h"
@@ -1362,7 +1366,8 @@ void ActivityManager::goToFullScreenMessage(StrId title, StrId message) {
   replaceActivity(std::make_unique<FullScreenMessageActivity>(renderer, mappedInput, title, message));
 }
 
-void ActivityManager::goHome(HomeMenuItem initialMenuItem, const HalDisplay::RefreshMode initialRefreshMode) {
+void ActivityManager::goHome(HomeMenuItem initialMenuItem, const HalDisplay::RefreshMode initialRefreshMode,
+                             const bool forceDefaultHome) {
   std::string initialBookPath;
   if (returningHomeThroughSettings) {
     initialBookPath = std::move(preferredHomeBookPath);
@@ -1392,6 +1397,31 @@ void ActivityManager::goHome(HomeMenuItem initialMenuItem, const HalDisplay::Ref
   // Home's dithered areas.
   const HalDisplay::RefreshMode refreshMode =
       (BoardConfig::isEegoA4() && isReaderActivity()) ? HalDisplay::FULL_REFRESH : initialRefreshMode;
+#if CROSSPOINT_DESSEN_APPS
+  // Ported from crosspoint-reader's "feat: Adds dessen runtime for custom home
+  // launchers" (#4559, a7821a29). Re-validates the saved path against the
+  // plugin's current install (not just that the file still exists), so an
+  // uninstalled or renamed plugin folder can't leave a dangling reference that
+  // gets blindly trusted.
+  if (!forceDefaultHome && SETTINGS.pluginsEnabled && SETTINGS.customHomeApp[0] != '\0') {
+    std::string path = SETTINGS.customHomeApp;
+    const size_t fileSlash = path.find_last_of('/');
+    if (fileSlash != std::string::npos && fileSlash > 0 &&
+        path.compare(fileSlash, std::string::npos, "/app.bin") == 0) {
+      const std::string dir = path.substr(0, fileSlash);
+      const std::string name = dir.substr(dir.find_last_of('/') + 1);
+      if (!name.empty() && name.front() != '.' && PluginLocations::findPluginDir(name.c_str()) == dir &&
+          Storage.exists((dir + "/manifest.json").c_str()) && Storage.exists(path.c_str())) {
+        if (auto launcher =
+                makeUniqueNoThrow<DessenAppActivity>(renderer, mappedInput, std::move(path), /*homeLauncher=*/true)) {
+          replaceActivity(std::move(launcher));
+          return;
+        }
+        LOG_ERR("DSN", "OOM: home launcher");
+      }
+    }
+  }
+#endif
   replaceActivity(std::make_unique<HomeActivity>(renderer, mappedInput, initialMenuItem, refreshMode,
                                                  std::move(initialBookPath)));
 }

@@ -215,7 +215,8 @@ class ActivityManager {
   void goToFullScreenMessage(StrId title, StrId message);
   void goToCrashReport();
   void goHome(HomeMenuItem initialMenuItem = HomeMenuItem::NONE,
-              HalDisplay::RefreshMode initialRefreshMode = HalDisplay::FAST_REFRESH);
+              HalDisplay::RefreshMode initialRefreshMode = HalDisplay::FAST_REFRESH,
+              bool forceDefaultHome = false);
 
   // This will move current activity to stack instead of deleting it
   void pushActivity(std::unique_ptr<Activity>&& activity);
