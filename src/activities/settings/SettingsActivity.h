@@ -16,6 +16,9 @@
 #include "components/MenuNavigationNote.h"
 #include "components/OptionPopup.h"
 #include "util/ButtonNavigator.h"
+#if CROSSPOINT_DESSEN_APPS
+#include "util/HomeApps.h"
+#endif
 
 enum class SettingType { TOGGLE, ENUM, ACTION, VALUE, STRING, SECTION_HEADER, SUBMENU };
 
@@ -68,6 +71,9 @@ enum class SettingAction {
   ManageHyphenation,
   FilenameFallbackFont,
   KeyboardLayouts,
+#if CROSSPOINT_DESSEN_APPS
+  HomeApp,
+#endif
   DownloadFonts,
   TtfRendering,
   ClockSync,
@@ -328,6 +334,9 @@ class SettingsActivity final : public Activity {
   char pendingFilenameFont[64] = {};
   bool filenameFontSelectionPending = false;
 #endif
+#if CROSSPOINT_DESSEN_APPS
+  std::vector<HomeApp> homeApps;  // re-scanned fresh each time the picker opens
+#endif
   StrId languageError = StrId::_COUNT;
   MenuNavigationNote menuNavigationNote;
 
@@ -368,6 +377,9 @@ class SettingsActivity final : public Activity {
   void startLanguageDownload();
   int languageSourceIndex(const char* code) const;
   void openFilenameFontPicker();
+#if CROSSPOINT_DESSEN_APPS
+  void openHomeAppPicker();
+#endif
   void applyLanguage(const I18n::Option& selected);
   void openIdleTimeThresholdPicker();
   void openButtonTimingPicker(const SettingInfo& setting);
