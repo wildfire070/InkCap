@@ -540,6 +540,9 @@ void CrossPointSettings::toJson(JsonDocument& doc) const {
   doc["readerFrontButtonRight"] = readerFrontButtonRight;
   doc["fontFamily"] = fontFamily;
   if (sdFontFamilyName[0] != '\0') doc["sdFontFamilyName"] = sdFontFamilyName;
+#if CROSSPOINT_DESSEN_APPS
+  if (customHomeApp[0] != '\0') doc["customHomeApp"] = customHomeApp;
+#endif
   if (dictionarySdFontFamilyName[0] != '\0') doc["dictionaryFont"] = dictionarySdFontFamilyName;
   doc["dictionaryFontSize"] = dictionaryFontPointSize;
   // Not in getBaseSettingsList() -- this lives in FileBrowserActivity's own sort
@@ -1011,6 +1014,11 @@ bool CrossPointSettings::fromJson(JsonVariantConst doc, bool importingCrossPoint
   const char* sdFamily = doc["sdFontFamilyName"] | "";
   strncpy(sdFontFamilyName, sdFamily, sizeof(sdFontFamilyName) - 1);
   sdFontFamilyName[sizeof(sdFontFamilyName) - 1] = '\0';
+#if CROSSPOINT_DESSEN_APPS
+  const char* cha = doc["customHomeApp"] | "";
+  strncpy(customHomeApp, cha, sizeof(customHomeApp) - 1);
+  customHomeApp[sizeof(customHomeApp) - 1] = '\0';
+#endif
   const char* dictionaryFamily = doc["dictionaryFont"] | "";
   strncpy(dictionarySdFontFamilyName, dictionaryFamily, sizeof(dictionarySdFontFamilyName) - 1);
   dictionarySdFontFamilyName[sizeof(dictionarySdFontFamilyName) - 1] = '\0';
