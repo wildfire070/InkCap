@@ -112,6 +112,17 @@ class LibraryIndexFile {
   bool buildFolderCheckpoints(uint32_t* offsets, uint16_t& stride);
   bool readPath(const ClixRecord& record, std::string& out, const uint32_t* offsets, uint16_t stride);
 
+  // Ported from crosspoint-reader's "feat: Adds dessen runtime for custom home
+  // launchers" (#4559, a7821a29): batch-resolves folder paths by id, for a
+  // dessen app's own CrosspointServices-style shelf syscall (one pass over the
+  // folder table instead of one readPath() scan per book).
+  struct FolderLookup {
+    uint16_t id;
+    char path[256];
+  };
+  // Fill folder paths in request order. Unknown IDs give empty paths.
+  bool readFolders(FolderLookup* folders, size_t count);
+
  private:
   bool openImpl(const char* path, bool acceptStaleFold);
   bool readAt(uint32_t offset, void* dst, size_t len);

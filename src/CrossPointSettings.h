@@ -718,6 +718,10 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   uint8_t epubRenderMode = 0;
   // SD card font family name, including optional range suffix (empty = use built-in fontFamily)
   char sdFontFamilyName[64] = "";
+#if CROSSPOINT_DESSEN_APPS
+  // Absolute SD path of a dessen app to use as the home screen (empty = firmware home).
+  char customHomeApp[256] = {0};
+#endif
   // Global dictionary SD-card font (empty = use the reader font).
   char dictionarySdFontFamilyName[64] = "";
   // Zero follows the active reader size.
