@@ -1,0 +1,49 @@
+# Lights Out: a cursor for the keys, taps for touch. Level 1 is solved by
+# pressing squares 6, 7, 10 and 12 (the cursor starts on 0; Next moves one).
+app = lightsout_xpui
+sizes = 480x800 800x480 552x768 528x792 1448x1072
+# Not `bar`: like the C original, the screen has a status line and no bar.
+standards = taps actions
+
+walk root expect="Moves 0" :
+# No bar: the status line in the small face, the board under it, the hint
+# under the board, both lines level with the status line.
+check "Lights Out   Level 1   Moves 0" is font=small
+check grid below "Lights Out   Level 1   Moves 0"
+check "Turn every square white. Tap one to flip it" below grid
+check "Turn every square white. Tap one to flip it" is font=small
+check "and its neighbours. Back quits." below "Turn every square white. Tap one to flip it"
+check "Turn every square white. Tap one to flip it" aligned left with "Lights Out   Level 1   Moves 0"
+check "and its neighbours. Back quits." aligned left with "Lights Out   Level 1   Moves 0"
+walk root-touch board=touch :
+walk move : n
+walk move-back : n p
+walk prev-wraps : p
+walk press expect="Moves 1" : c
+walk move-press expect="Moves 1" : n n c
+walk press-twice-undoes expect="Moves 2" : c c
+walk tap board=touch expect="Moves 1" : t50%,40%
+walk solved expect="Solved! Tap or Confirm for the next level." : n n n n n n c n c n n n c n n c
+check "Lights Out   Level 1   Moves 4" is shown
+check "Solved! Tap or Confirm for the next level." below grid
+check not "Turn every square white. Tap one to flip it" is shown
+check not "and its neighbours. Back quits." is shown
+# Solved, the keys no longer move the cursor.
+walk solved-keys-stay expect="Moves 4" : n n n n n n c n c n n n c n n c n p n
+walk next-level expect="Level 2   Moves 0" : n n n n n n c n c n n n c n n c c
+check "Turn every square white. Tap one to flip it" is shown
+# Solved, a tap anywhere goes on: on the hint, or on the board.
+walk next-level-tap board=both expect="Level 2   Moves 0" : n n n n n n c n c n n n c n n c @"Solved! Tap or Confirm for the next level."
+walk next-level-tap-board board=both expect="Level 2   Moves 0" : n n n n n n c n c n n n c n n c t50%,40%
+walk back : b
+# The Xteink X3 (528x792) has keys only: every screen the keys reach, on the
+# buttons board.
+walk x3-root board=buttons sizes=528x792 expect="Moves 0" :
+walk x3-move board=buttons sizes=528x792 : n
+walk x3-prev-wraps board=buttons sizes=528x792 : p
+walk x3-press board=buttons sizes=528x792 expect="Moves 1" : c
+walk x3-move-press board=buttons sizes=528x792 expect="Moves 1" : n n c
+walk x3-press-twice-undoes board=buttons sizes=528x792 expect="Moves 2" : c c
+walk x3-solved board=buttons sizes=528x792 expect="Solved! Tap or Confirm for the next level." : n n n n n n c n c n n n c n n c
+walk x3-next-level board=buttons sizes=528x792 expect="Level 2   Moves 0" : n n n n n n c n c n n n c n n c c
+walk x3-back board=buttons sizes=528x792 : b

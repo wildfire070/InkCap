@@ -1,0 +1,11 @@
+{
+  "title": "Reading Stats",
+  "description": "A Home screen with your reading time, streaks and charts, and the book you are reading",
+  "id": "org.freeink.readstats",
+  "version": "0.1.0",
+  "website": "https://github.com/Free-Ink/dessen-apps/tree/main/apps/xpui/readstats",
+  "authors": ["FreeInk contributors"],
+  "requires": ["psram"],
+  "icon": "readstats_xpui.png",
+  "home": true
+}

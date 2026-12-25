@@ -1,0 +1,26 @@
+# Copy to local.toml (ignored by git) to build the apps and their unit tests
+# against local checkouts instead of the git dependencies. Paths are relative
+# to this repository's folder and assume ~/Developer/{Freeink/dessen,
+# XPUI/<repo>} beside ~/Developer/Freeink/dessen-apps; adjust them to your
+# layout.
+#
+# While it is in place, cargo rewrites apps/xpui/Cargo.lock and
+# tests/xpui/unit/Cargo.lock: the patched crates lose their `source` lines. Do
+# not commit those locks: CI builds --locked from the git sources. To go back,
+# delete local.toml and run `cargo fetch` in each workspace: the patched
+# crates are pinned again at their branch's newest commit.
+#
+# A patch only replaces a branch that exists on the remote: cargo still
+# fetches the git source, so a branch nobody pushed fails even when patched.
+
+[patch."https://github.com/Free-Ink/dessen"]
+dessen = { path = "../dessen/sdk/rust" }
+
+[patch."https://github.com/XPUI-Framework/xpui-framework"]
+xpui = { path = "../../XPUI/xpui" }
+
+[patch."https://github.com/XPUI-Framework/xpui-chrome"]
+xpui-chrome = { path = "../../XPUI/xpui-chrome" }
+
+[patch."https://github.com/XPUI-Framework/xpui-backends"]
+xpui-dessen = { path = "../../XPUI/xpui-backends/dessen" }

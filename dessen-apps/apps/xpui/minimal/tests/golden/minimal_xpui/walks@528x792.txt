@@ -1,0 +1,17 @@
+root root waiting
+next next waiting
+to-settings to-settings waiting
+wraps to-settings waiting
+continue-reading root [launch reader /books/dune.epub]
+library next [launch home 1]
+dice dice [launch app /plugins/dice/app.bin]
+back-stays root waiting
+tap-files tap-files [launch home 0]
+x3-root root waiting
+x3-next next waiting
+x3-to-settings to-settings waiting
+x3-wraps to-settings waiting
+x3-continue-reading root [launch reader /books/dune.epub]
+x3-library next [launch home 1]
+x3-dice dice [launch app /plugins/dice/app.bin]
+x3-back-stays root waiting

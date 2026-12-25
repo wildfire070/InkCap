@@ -1,0 +1,248 @@
+# Recents (home): the shelf a page at a time, the selection, the pages, and
+# the bar of the reader's screens.
+#
+# Without fs= the runner's shelf has three books: Dune (37%), Hyperion (5%)
+# and Neuromancer (never opened: "Not started" in place of its bar).
+# fixtures/home-shelf-empty has none, fixtures/home-shelf-full twelve with
+# titles, authors and paths as long as a shelf record allows (six opened,
+# 15% to 90%), fixtures/home-shelf-120 a hundred and twenty short ones, and
+# fixtures/home-shelf-started three: opened at 0%, at 100%, and never.
+#
+# A page holds as many rows as the screen has room for, eight at most, as
+# in the original: two at 800x480, four at 552x768, five at 480x800 and at
+# the X3's 528x792, seven at 1448x1072 and eight at 1072x1448.
+# Down and Up move the selection, turning the page past either end; swipes
+# turn pages. Past the shelf's two ends the keys go on along the bar, as
+# CrossPoint's home does: Up from the first book selects Settings, Down from
+# the last selects Files, and the bar wraps back to the books. With no books
+# Files is selected, and the keys go round the bar alone. Books have no
+# covers but in the walks marked `covers`. The X3 (528x792) has keys only: its walks are board=buttons
+# ones, and the walks that tap or swipe run there as screens only.
+app = home_xpui
+sizes = 480x800 800x480 552x768 528x792 1448x1072
+standards = taps actions
+
+walk root :
+check "Recents" is font=title
+check "Hyperion" below "Dune"
+check "Frank Herbert" below "Dune"
+check "Dune" aligned left with "Hyperion"
+check "Dune" is bold=yes
+check "Frank Herbert" is font=small
+check progress #1 is value=37
+check progress #1 below "Frank Herbert"
+check progress #2 is value=5
+check "37%" right of progress #1
+check "Dune" inside selected
+check not "Hyperion" inside selected
+check "Files" below progress #2
+check "Files" in one row with "Settings"
+check "Files" left of "OPDS"
+# Where the three fit one page: the range, and the third book, never
+# opened, saying so where its bar would be.
+walk range sizes=480x800,552x768,528x792,1448x1072,1072x1448 :
+check "1-3" aligned top with "Recents"
+check "1-3" right of "Recents"
+check "Not started" below progress #2
+check "Not started" aligned left with progress #2
+check "Files" below "Not started"
+# A book opened at its start keeps its bar and its figure, 0%; one never
+# opened says "Not started"; a finished one is full.
+walk started board=buttons fs=fixtures/home-shelf-started sizes=480x800,552x768,528x792 expect="Opened at Its Start" :
+check progress #1 is value=0
+check "0%" right of progress #1
+check "0%" inside selected
+check progress #2 is value=100
+check "100%" right of progress #2
+check progress #3 is missing
+check "Not started" below progress #2
+check "Not started" aligned left with progress #2
+check "Not started" is font=small
+walk started-unread board=buttons fs=fixtures/home-shelf-started sizes=480x800,552x768,528x792 expect="Never Opened" : n n
+check "Not started" inside selected
+check not "0%" inside selected
+# The selection and the bar are the same on every board.
+walk root-buttons board=buttons :
+check "Dune" inside selected
+check "Files" in one row with "Settings"
+walk root-touch board=touch :
+check "Dune" inside selected
+walk next : n
+check "Hyperion" inside selected
+check not "Dune" inside selected
+walk next-next : n n
+check "Neuromancer" inside selected
+# Down on the shelf's last book selects Files, the bar's first cell.
+walk next-end : n n n
+check "Files" inside selected
+check not "Neuromancer" inside selected
+# A swipe up past the last page, or down before the first, changes nothing
+# where the three books fit one page (page-two below, where they don't).
+walk page-up sizes=480x800,552x768,1448x1072 : ^
+check "Dune" inside selected
+walk page-up-down sizes=480x800,552x768,1448x1072 : ^ v
+check "Dune" inside selected
+walk page-left : <
+walk open-first : c
+walk open-second : n c
+# Confirm on Files, the cell Down reached past the last book.
+walk open-past-end : n n n c
+walk back-files : b
+# A tap shows the row or the bar's cell selected, then opens it.
+walk tap-book board=touch : @Hyperion
+walk tap-plugins board=touch : @Plugins
+check "Plugins" inside selected
+check not "Dune" inside selected
+# A row is a tap target as wide as the list, the third one too.
+walk tap-row-end board=touch sizes=480x800 expect="Neuromancer" : t440,380
+walk tap-settings board=touch sizes=480x800 expect="Settings" : t450,760
+check "Settings" inside selected
+walk tap-row-end-a4 board=touch sizes=552x768 expect="Neuromancer" : t500,372
+walk tap-settings-a4 board=touch sizes=552x768 expect="Settings" : t497,740
+check "Settings" inside selected
+# Two books a page at 800x480: the third is on page two.
+walk page-two sizes=800x480 expect="Neuromancer" : ^
+check "3" aligned top with "Recents"
+check "Neuromancer" inside selected
+walk page-two-back sizes=800x480 expect="1-2" : ^ v
+check "Hyperion" inside selected
+walk page-two-keys sizes=800x480 board=buttons fs=fixtures/home-shelf-full expect="3-4" : n n
+check "45%" inside selected
+walk page-two-keys-back sizes=800x480 board=buttons fs=fixtures/home-shelf-full expect="1-2" : n n p
+check "30%" inside selected
+# No books: the message, and the bar still there, Files selected.
+walk empty fs=fixtures/home-shelf-empty expect="No recent books." :
+check progress is missing
+check "Files" inside selected
+check "Files" in one row with "Settings"
+walk empty-buttons board=buttons fs=fixtures/home-shelf-empty expect="No recent books." :
+check "Files" inside selected
+walk empty-back fs=fixtures/home-shelf-empty : b
+# A full page of the longest titles and authors, at every size, and the next one.
+walk full fs=fixtures/home-shelf-full sizes=480x800,800x480,552x768,528x792,1448x1072,1072x1448 expect="Book 1: The Longest" :
+check "15%" inside selected
+check not "30%" inside selected
+check progress #1 is value=15
+check progress #2 below progress #1
+check "Files" below "30%"
+walk full-buttons fs=fixtures/home-shelf-full board=buttons sizes=480x800,800x480,552x768,528x792,1448x1072,1072x1448 expect="Book 1: The Longest" :
+check "15%" inside selected
+# The big screens hold seven and eight rows, the original's, and the bar
+# stays under the last.
+walk full-seven fs=fixtures/home-shelf-full sizes=1448x1072 expect="1-7" :
+check progress #7 is missing
+check "Not started" below progress #6
+check "Files" below "Not started"
+walk full-eight fs=fixtures/home-shelf-full sizes=1072x1448 expect="1-8" :
+check progress #7 is missing
+check text "Not started" #2 below text "Not started" #1
+check "Files" below text "Not started" #2
+walk full-eight-next fs=fixtures/home-shelf-full sizes=1072x1448 expect="9-12" : ^
+check progress is missing
+check text "Not started" #4 below text "Not started" #3
+walk full-page-two fs=fixtures/home-shelf-full sizes=480x800 expect="6-10" : ^
+check "90%" inside selected
+check progress #1 is value=90
+check progress #2 is missing
+check text "Not started" #1 below progress #1
+# The keys reach it too, as on the X3.
+walk full-page-two-keys board=buttons fs=fixtures/home-shelf-full sizes=480x800,528x792 expect="6-10" : n n n n n
+check "90%" inside selected
+# Four a page at 552x768 (the EEGO A4).
+walk full-page-two-four fs=fixtures/home-shelf-full sizes=552x768 expect="5-8" : ^
+check "75%" inside selected
+check progress #2 is value=90
+check progress #3 is missing
+check text "Not started" #1 below progress #2
+walk full-last fs=fixtures/home-shelf-full sizes=480x800,528x792 expect="11-12" : n n n n n n n n n n n
+check progress is missing
+check text "Not started" #2 inside selected
+walk full-last-four fs=fixtures/home-shelf-full sizes=552x768 expect="9-12" : n n n n n n n n n n n
+check progress is missing
+check "Files" below text "Not started" #4
+walk full-open-last fs=fixtures/home-shelf-full sizes=480x800,552x768,528x792 : n n n n n n n n n n n c
+# Covers, as a reader with PSRAM gives them (dsn's stand-ins; the X3 has
+# none): a page of them and the next, and the eight rows of 1072x1448,
+# where home's heap peaks.
+walk covers covers fs=fixtures/home-shelf-full sizes=480x800,552x768,1072x1448 expect="Book 1: The Longest" :
+check "15%" inside selected
+walk covers-next covers fs=fixtures/home-shelf-full sizes=480x800,552x768,1072x1448 : ^
+# A hundred and twenty books: every page turns, and the heap holds a page,
+# never the shelf (see main.rs).
+walk shelf-120-end fs=fixtures/home-shelf-120 sizes=480x800 expect="116-120" : ^ ^ ^ ^ ^ ^ ^ ^ ^ ^ ^ ^ ^ ^ ^ ^ ^ ^ ^ ^ ^ ^ ^ ^
+check "Book 116" inside selected
+# Seven a page: the last page has the hundred and twentieth alone.
+walk shelf-120-end-seven fs=fixtures/home-shelf-120 sizes=1448x1072 expect="120" : ^ ^ ^ ^ ^ ^ ^ ^ ^ ^ ^ ^ ^ ^ ^ ^ ^ ^ ^ ^ ^ ^ ^ ^
+check "Book 120" inside selected
+check "Book 119" is missing
+# Eight a page: fifteen full pages.
+walk shelf-120-end-eight fs=fixtures/home-shelf-120 sizes=1072x1448 expect="113-120" : ^ ^ ^ ^ ^ ^ ^ ^ ^ ^ ^ ^ ^ ^ ^ ^ ^ ^ ^ ^ ^ ^ ^ ^
+check "Book 113" inside selected
+check "Book 120" below "Book 119"
+walk shelf-120-back fs=fixtures/home-shelf-120 sizes=480x800 expect="111-115" : ^ ^ ^ ^ ^ ^ ^ ^ ^ ^ ^ ^ ^ ^ ^ ^ ^ ^ ^ ^ ^ ^ ^ ^ v
+check "Book 115" inside selected
+walk shelf-120-open fs=fixtures/home-shelf-120 sizes=480x800,552x768 : ^ ^ ^ ^ ^ ^ ^ ^ ^ ^ ^ ^ ^ ^ ^ ^ ^ ^ ^ ^ ^ ^ ^ ^ n c
+# Four a page: thirty full pages.
+walk shelf-120-end-four fs=fixtures/home-shelf-120 sizes=552x768 expect="117-120" : ^ ^ ^ ^ ^ ^ ^ ^ ^ ^ ^ ^ ^ ^ ^ ^ ^ ^ ^ ^ ^ ^ ^ ^ ^ ^ ^ ^ ^
+check "Book 117" inside selected
+check "Book 120" below "Book 119"
+walk shelf-120-back-four fs=fixtures/home-shelf-120 sizes=552x768 expect="113-116" : ^ ^ ^ ^ ^ ^ ^ ^ ^ ^ ^ ^ ^ ^ ^ ^ ^ ^ ^ ^ ^ ^ ^ ^ ^ ^ ^ ^ ^ v
+check "Book 116" inside selected
+# The keys reach the bar (CrossPoint's loop): Up from the first book of page
+# one selects Settings; in the bar Down moves right and Up left; Down from
+# Settings goes back to the first book. While a cell is selected, no row is.
+walk up-settings board=buttons sizes=480x800,552x768,528x792 : p
+check "Settings" inside selected
+check not "Dune" inside selected
+walk bar-down board=buttons sizes=480x800,552x768,528x792 : n n n n n
+check "Plugins" inside selected
+walk bar-up board=buttons sizes=480x800,552x768,528x792 : p p
+check "Transfer" inside selected
+walk bar-settings-down board=buttons sizes=480x800,552x768,528x792 : p n
+check "Dune" inside selected
+check not "Settings" inside selected
+# Confirm on a cell opens its screen.
+walk bar-open-settings board=buttons sizes=480x800,552x768,528x792 : p c
+walk bar-open-opds board=buttons sizes=480x800,552x768,528x792 : n n n n c
+# The longest shelf: Down from its last book, on a short last page (480x800)
+# and a full one (552x768), selects Files, and Up goes back to it.
+walk bar-files-full board=buttons fs=fixtures/home-shelf-full sizes=480x800,552x768,528x792 : n n n n n n n n n n n n
+check "Files" inside selected
+walk bar-files-up board=buttons fs=fixtures/home-shelf-full sizes=480x800,528x792 expect="11-12" : n n n n n n n n n n n n p
+check text "Not started" #2 inside selected
+check not "Files" inside selected
+# Down from Settings turns back to page one.
+walk bar-page-one board=buttons fs=fixtures/home-shelf-full sizes=480x800,552x768,528x792 expect="Book 1: The Longest" : n n n n n n n n n n n n n n n n n
+check "15%" inside selected
+# Up from Files turns to the shelf's last page, on its last book: the way
+# the X3's keys reach it.
+walk bar-last-page board=buttons fs=fixtures/home-shelf-120 sizes=480x800,528x792 expect="116-120" : p p p p p p
+check "Book 120" inside selected
+walk bar-last-page-four board=buttons fs=fixtures/home-shelf-120 sizes=552x768 expect="117-120" : p p p p p p
+check "Book 120" inside selected
+# With no books the keys go round the bar alone: Down and Up (Right and
+# Left too) move a cell, Files and Settings wrap to each other, and Confirm
+# opens the selected cell. They no longer look for books; a swipe up does.
+walk empty-next board=buttons fs=fixtures/home-shelf-empty sizes=480x800,552x768,528x792 expect="No recent books." : n
+check "OPDS" inside selected
+check not "Files" inside selected
+walk empty-wrap-up board=buttons fs=fixtures/home-shelf-empty sizes=480x800,552x768,528x792 expect="No recent books." : p
+check "Settings" inside selected
+walk empty-wrap-down board=buttons fs=fixtures/home-shelf-empty sizes=480x800,552x768,528x792 expect="No recent books." : p n
+check "Files" inside selected
+check not "Settings" inside selected
+walk empty-round board=buttons fs=fixtures/home-shelf-empty sizes=480x800,552x768,528x792 expect="No recent books." : n n n n n
+check "Files" inside selected
+walk empty-up-up board=buttons fs=fixtures/home-shelf-empty sizes=480x800,552x768,528x792 expect="No recent books." : p p
+check "Transfer" inside selected
+walk empty-open board=buttons fs=fixtures/home-shelf-empty sizes=480x800,552x768,528x792 : c
+walk empty-open-transfer board=buttons fs=fixtures/home-shelf-empty sizes=480x800,552x768,528x792 : p p c
+# A swipe up looks again: the shelf is still empty, and the selection stays.
+walk empty-look-again board=touch fs=fixtures/home-shelf-empty sizes=480x800,552x768 expect="No recent books." : ^
+check "Files" inside selected
+walk empty-look-again-bar fs=fixtures/home-shelf-empty sizes=480x800,552x768 expect="No recent books." : n ^
+check "OPDS" inside selected
+# A tap on a cell selects it, then opens it.
+walk empty-tap-plugins board=touch fs=fixtures/home-shelf-empty sizes=480x800,552x768 : @Plugins
+check "Plugins" inside selected
+check not "Files" inside selected

@@ -1,0 +1,41 @@
+root root waiting
+range root waiting
+started started waiting
+started-unread started-unread waiting
+root-buttons root waiting
+root-touch root waiting
+next next waiting
+next-next next-next waiting
+next-end next-end waiting
+page-left root waiting
+open-first root [launch reader /books/dune.epub]
+open-second next [launch reader /books/hyperion.epub]
+open-past-end next-end [launch home 0]
+back-files root [launch browser ]
+tap-book next [launch reader /books/hyperion.epub]
+tap-plugins tap-plugins [launch home 2]
+empty empty waiting
+empty-buttons empty waiting
+empty-back empty [launch browser ]
+full full waiting
+full-buttons full waiting
+full-page-two-keys full-page-two-keys waiting
+full-last full-last waiting
+full-open-last full-last [launch reader /books/long-12-and-another-and-another-and-another-and-another-and-another-and-another-and-another-and-another-and-another-and-another-and-another-and-another-and-another-and-another-and-another-and-another-and-another-and-another-and-another-and-another-and-another-and-another-and-another-and-another-and-another-and-another-and-another-and-another-and-another-and-another-and-another-and-another-and-another-and-another-and-another-and-another-and-another-and-another-and-another-and-another-and-another.epub]
+up-settings up-settings waiting
+bar-down tap-plugins waiting
+bar-up bar-up waiting
+bar-settings-down root waiting
+bar-open-settings up-settings [launch home 5]
+bar-open-opds bar-open-opds [launch home 3]
+bar-files-full bar-files-full waiting
+bar-files-up full-last waiting
+bar-page-one full waiting
+bar-last-page bar-last-page waiting
+empty-next empty-next waiting
+empty-wrap-up empty-wrap-up waiting
+empty-wrap-down empty waiting
+empty-round empty waiting
+empty-up-up empty-up-up waiting
+empty-open empty [launch home 0]
+empty-open-transfer empty-up-up [launch home 4]

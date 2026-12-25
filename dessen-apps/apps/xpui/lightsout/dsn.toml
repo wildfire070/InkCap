@@ -1,0 +1,5 @@
+# Screen-test goldens at 480x800, at the EEGO A4's 552x768 and at the Xteink
+# X3's 528x792 (portrait of its 792x528 panel): problems at those sizes were
+# found only on the devices. A walk runs at a size only when it lists it.
+[test]
+goldens = ["480x800", "552x768", "528x792"]

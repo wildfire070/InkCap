@@ -1,0 +1,10 @@
+{
+  "title": "Book Nook",
+  "description": "A cozy logic puzzle: give every book on the shelf a potted plant of its own",
+  "id": "org.freeink.nook",
+  "version": "0.1.0",
+  "website": "https://github.com/Free-Ink/dessen-apps/tree/main/apps/xpui/nook",
+  "authors": ["FreeInk contributors"],
+  "icon": "nook_xpui.png",
+  "requires": ["touch"]
+}

@@ -1,0 +1,9 @@
+{
+  "title": "Hello",
+  "description": "The smallest dessen app: it says hello, and any button closes it",
+  "id": "org.freeink.hello",
+  "version": "0.1.0",
+  "website": "https://github.com/Free-Ink/dessen-apps/tree/main/apps/xpui/hello",
+  "authors": ["FreeInk contributors"],
+  "icon": "hello_xpui.png"
+}

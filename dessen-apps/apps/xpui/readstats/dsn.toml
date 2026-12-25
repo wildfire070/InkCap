@@ -1,0 +1,6 @@
+# Screen-test goldens at 480x800 and at the EEGO A4's 552x768: problems at
+# that size were found only on the device. No X3 goldens: Reading Stats needs
+# PSRAM, which the X3 does not have. A walk runs at a size only when it lists
+# it.
+[test]
+goldens = ["480x800", "552x768"]

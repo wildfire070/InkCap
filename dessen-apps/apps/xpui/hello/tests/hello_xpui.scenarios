@@ -1,0 +1,23 @@
+# Hello: one screen of two lines, as dessen's apps/hello.c draws it; any
+# button, tap or swipe leaves.
+app = hello_xpui
+sizes = 480x800 800x480 552x768 528x792 1448x1072
+standards = taps actions
+
+walk root expect="Hello from dessen" :
+# No bar: two lines in the small face, the second under the first, their
+# left edges in line.
+check "Hello from dessen" is font=small bold=no
+check "Press any button" is font=small bold=no
+check "Press any button" below "Hello from dessen"
+check "Press any button" aligned left with "Hello from dessen"
+walk back : b
+walk confirm : c
+walk next : n
+walk previous : p
+# The X3 (528x792) has keys only: its walks run on the buttons board.
+walk x3-root board=buttons sizes=528x792 expect="Hello from dessen" :
+walk x3-back board=buttons sizes=528x792 : b
+walk tap board=touch : t50%,50%
+walk swipe-up board=touch : ^
+walk swipe-left board=touch : <
