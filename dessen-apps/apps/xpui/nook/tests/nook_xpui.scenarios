@@ -1,0 +1,207 @@
+# Nook, the reference for the screen standards: every screen of it.
+# Its test build reports the bar, the buttons and the bookcase (a grid whose
+# properties are its cubbies and numbers), and every one of them is checked on
+# every screen at every size (coverage = full).
+# Not `bar`: dsn reads the bar from its first text, and XPUI's NavigationScreen
+# sets the title a line tall at y=16 inside its 8..58 bar; the bar element
+# itself (16,8, a line + 16 tall) is checked on every screen instead.
+app = nook_xpui
+manifest = app.json
+board = touch
+standards = taps actions
+coverage = full
+sizes = 480x800 800x480 552x768 1448x1072
+
+walk root expect="0 of 7 plants" :
+check bar "Shelf 1" is pushed=no detail="0 of 7 plants"
+check text "Shelf 1" left of "0 of 7 plants"
+check "0 of 7 plants" in one row with button "New"
+check button "New" left of button "Help"
+check button "New" is style=icon
+check button "Help" is style=icon
+check button "Help" inside bar "Shelf 1"
+check rule below bar "Shelf 1"
+check grid "Shelf 1" is plants=0 books=7 solved=no cells=....../..B.B./.....B/.....B/.B...B/....B.
+check grid "Shelf 1" is columns=0,2,0,2,1,2 column-states=met,short,met,short,short,short
+check grid "Shelf 1" below rule
+check "Tap a cubby to place a plant." below grid "Shelf 1"
+walk help pushed expect="How to Play" : @Help
+check bar "How to Play" is pushed=yes
+check button "How to Play" is role=back
+check button "How to Play" inside bar "How to Play"
+check rule below bar "How to Play"
+check image "Right" below rule
+check image "Right" is shows="a plant beside each book"
+check image "Not Right" below image "Right"
+check image "Not Right" is shows="plants touching"
+# Back from the help page, by the arrow and by Back: the shelf as it was,
+# with the grey fill XPUI leaves on Help, the control the tap acted on.
+walk help-arrow-back expect="0 of 7 plants" : @Help @back
+check grid "Shelf 1" is plants=0 books=7
+check bar "Shelf 1" is pushed=no
+check button "New" left of button "Help"
+check button "Help" is style=icon
+check rule below bar "Shelf 1"
+walk help-back expect="0 of 7 plants" : @Help b
+check grid "Shelf 1" is plants=0 books=7
+check bar "Shelf 1" is pushed=no
+check button "New" left of button "Help"
+check button "Help" is style=icon
+check rule below bar "Shelf 1"
+# A plant in the cubby beside the first book (row 2, column 2), at each size's layout.
+walk plant sizes=480x800 expect="1 of 7 plants" : t173,295
+check grid "Shelf 1" is plants=1 cells=....../.PB.B./.....B/.....B/.B...B/....B.
+check bar "Shelf 1" is detail="1 of 7 plants"
+check button "New" left of button "Help"
+check button "Help" is style=icon
+check rule below bar "Shelf 1"
+walk plant sizes=552x768 expect="1 of 7 plants" : t193,280
+check grid "Shelf 1" is plants=1 cells=....../.PB.B./.....B/.....B/.B...B/....B.
+check bar "Shelf 1" is detail="1 of 7 plants"
+check button "New" left of button "Help"
+check button "Help" is style=icon
+check rule below bar "Shelf 1"
+walk plant sizes=800x480 expect="1 of 7 plants" : t330,205
+check grid "Shelf 1" is plants=1 cells=....../.PB.B./.....B/.....B/.B...B/....B.
+check bar "Shelf 1" is detail="1 of 7 plants"
+check button "New" left of button "Help"
+check button "Help" is style=icon
+check rule below bar "Shelf 1"
+walk plant sizes=1448x1072 expect="1 of 7 plants" : t538,364
+check grid "Shelf 1" is plants=1 cells=....../.PB.B./.....B/.....B/.B...B/....B.
+check bar "Shelf 1" is detail="1 of 7 plants"
+check button "New" left of button "Help"
+check button "Help" is style=icon
+check rule below bar "Shelf 1"
+# New with a plant down asks first, on a page of its own: New Shelf, the
+# primary button, and Keep Playing; its arrow and Back keep the shelf.
+walk ask-new sizes=480x800 expect="Start a New Shelf?" : t173,295 @New
+check bar "Start a New Shelf?" is pushed=yes
+check button "Start a New Shelf?" is role=back
+check button "Start a New Shelf?" inside bar "Start a New Shelf?"
+check rule below bar "Start a New Shelf?"
+check button "New Shelf" below rule
+check button "New Shelf" is style=prominent
+check button "Keep Playing" below button "New Shelf"
+walk ask-new sizes=552x768 expect="Start a New Shelf?" : t193,280 @New
+check bar "Start a New Shelf?" is pushed=yes
+check button "Start a New Shelf?" is role=back
+check button "Start a New Shelf?" inside bar "Start a New Shelf?"
+check rule below bar "Start a New Shelf?"
+check button "New Shelf" below rule
+check button "New Shelf" is style=prominent
+check button "Keep Playing" below button "New Shelf"
+walk ask-new sizes=800x480 expect="Start a New Shelf?" : t330,205 @New
+check bar "Start a New Shelf?" is pushed=yes
+check button "Start a New Shelf?" is role=back
+check button "Start a New Shelf?" inside bar "Start a New Shelf?"
+check rule below bar "Start a New Shelf?"
+check button "New Shelf" below rule
+check button "New Shelf" is style=prominent
+check button "Keep Playing" below button "New Shelf"
+walk ask-new sizes=1448x1072 expect="Start a New Shelf?" : t538,364 @New
+check bar "Start a New Shelf?" is pushed=yes
+check button "Start a New Shelf?" is role=back
+check button "Start a New Shelf?" inside bar "Start a New Shelf?"
+check rule below bar "Start a New Shelf?"
+check button "New Shelf" below rule
+check button "New Shelf" is style=prominent
+check button "Keep Playing" below button "New Shelf"
+# Keep Playing: the shelf as it was, with New's grey fill.
+walk keep-playing sizes=480x800 expect="1 of 7 plants" : t173,295 @New @"Keep Playing"
+check grid "Shelf 1" is plants=1 cells=....../.PB.B./.....B/.....B/.B...B/....B.
+check bar "Shelf 1" is detail="1 of 7 plants"
+check button "New" left of button "Help"
+check button "Help" is style=icon
+check rule below bar "Shelf 1"
+walk keep-playing sizes=552x768 expect="1 of 7 plants" : t193,280 @New @"Keep Playing"
+check grid "Shelf 1" is plants=1 cells=....../.PB.B./.....B/.....B/.B...B/....B.
+check bar "Shelf 1" is detail="1 of 7 plants"
+check button "New" left of button "Help"
+check button "Help" is style=icon
+check rule below bar "Shelf 1"
+walk keep-playing sizes=800x480 expect="1 of 7 plants" : t330,205 @New @"Keep Playing"
+check grid "Shelf 1" is plants=1 cells=....../.PB.B./.....B/.....B/.B...B/....B.
+check bar "Shelf 1" is detail="1 of 7 plants"
+check button "New" left of button "Help"
+check button "Help" is style=icon
+check rule below bar "Shelf 1"
+walk keep-playing sizes=1448x1072 expect="1 of 7 plants" : t538,364 @New @"Keep Playing"
+check grid "Shelf 1" is plants=1 cells=....../.PB.B./.....B/.....B/.B...B/....B.
+check bar "Shelf 1" is detail="1 of 7 plants"
+check button "New" left of button "Help"
+check button "Help" is style=icon
+check rule below bar "Shelf 1"
+# Back from the question: the same.
+walk ask-back sizes=480x800 expect="1 of 7 plants" : t173,295 @New b
+check grid "Shelf 1" is plants=1 cells=....../.PB.B./.....B/.....B/.B...B/....B.
+check bar "Shelf 1" is detail="1 of 7 plants"
+check button "New" left of button "Help"
+check button "Help" is style=icon
+check rule below bar "Shelf 1"
+walk ask-back sizes=552x768 expect="1 of 7 plants" : t193,280 @New b
+check grid "Shelf 1" is plants=1 cells=....../.PB.B./.....B/.....B/.B...B/....B.
+check bar "Shelf 1" is detail="1 of 7 plants"
+check button "New" left of button "Help"
+check button "Help" is style=icon
+check rule below bar "Shelf 1"
+walk new-shelf sizes=480x800 expect="0 of 7 plants" : t173,295 @New @"New Shelf"
+check grid "Shelf 1" is plants=0 solved=no
+check not grid "Shelf 1" is cells=....../..B.B./.....B/.....B/.B...B/....B.
+check bar "Shelf 1" is detail="0 of 7 plants"
+check button "New" left of button "Help"
+check button "Help" is style=icon
+check rule below bar "Shelf 1"
+walk new-shelf sizes=552x768 expect="0 of 7 plants" : t193,280 @New @"New Shelf"
+check grid "Shelf 1" is plants=0 solved=no
+check not grid "Shelf 1" is cells=....../..B.B./.....B/.....B/.B...B/....B.
+check bar "Shelf 1" is detail="0 of 7 plants"
+check button "New" left of button "Help"
+check button "Help" is style=icon
+check rule below bar "Shelf 1"
+walk new-shelf sizes=800x480 expect="0 of 7 plants" : t330,205 @New @"New Shelf"
+check grid "Shelf 1" is plants=0 solved=no
+check not grid "Shelf 1" is cells=....../..B.B./.....B/.....B/.B...B/....B.
+check bar "Shelf 1" is detail="0 of 7 plants"
+check button "New" left of button "Help"
+check button "Help" is style=icon
+check rule below bar "Shelf 1"
+walk new-shelf sizes=1448x1072 expect="0 of 7 plants" : t538,364 @New @"New Shelf"
+check grid "Shelf 1" is plants=0 solved=no
+check not grid "Shelf 1" is cells=....../..B.B./.....B/.....B/.B...B/....B.
+check bar "Shelf 1" is detail="0 of 7 plants"
+check button "New" left of button "Help"
+check button "Help" is style=icon
+check rule below bar "Shelf 1"
+# Every plant where the rules want it: the shelf is complete, and the line
+# under it offers the next one.
+walk solved sizes=480x800 expect="Shelf Complete!" : t173,295 t295,295 t417,295 t173,417 t356,417 t295,539 t417,539
+check grid "Shelf 1" is plants=7 solved=yes
+check bar "Shelf 1" is detail="7 of 7 plants"
+check button "New" left of button "Help"
+check button "Help" is style=icon
+check rule below bar "Shelf 1"
+check text "Shelf Complete!" below grid "Shelf 1"
+check text "Shelf Complete!" left of button "Next Shelf"
+check button "Next Shelf" is style=prominent
+walk solved sizes=552x768 expect="Shelf Complete!" : t193,280 t337,280 t481,280 t193,424 t409,424 t337,568 t481,568
+check grid "Shelf 1" is plants=7 solved=yes
+check bar "Shelf 1" is detail="7 of 7 plants"
+check button "New" left of button "Help"
+check button "Help" is style=icon
+check rule below bar "Shelf 1"
+check text "Shelf Complete!" below grid "Shelf 1"
+check text "Shelf Complete!" left of button "Next Shelf"
+check button "Next Shelf" is style=prominent
+walk next-shelf sizes=480x800 expect="0 of 9 plants" : t173,295 t295,295 t417,295 t173,417 t356,417 t295,539 t417,539 @"Next Shelf"
+check grid "Shelf 2" is plants=0 books=9 solved=no
+check bar "Shelf 2" is detail="0 of 9 plants"
+check button "New" left of button "Help"
+check button "Help" is style=icon
+check rule below bar "Shelf 2"
+walk next-shelf sizes=552x768 expect="0 of 9 plants" : t193,280 t337,280 t481,280 t193,424 t409,424 t337,568 t481,568 @"Next Shelf"
+check grid "Shelf 2" is plants=0 books=9 solved=no
+check bar "Shelf 2" is detail="0 of 9 plants"
+check button "New" left of button "Help"
+check button "Help" is style=icon
+check rule below bar "Shelf 2"

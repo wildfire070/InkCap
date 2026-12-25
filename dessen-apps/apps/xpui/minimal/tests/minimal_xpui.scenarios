@@ -1,0 +1,41 @@
+# Minimal: a centred launcher menu over the recents fixture; Back does nothing.
+app = minimal_xpui
+sizes = 480x800 800x480 552x768 528x792 1448x1072
+standards = taps actions
+
+walk root :
+# No bar: the time and the charge in the small face, centred at the top, and
+# the menu under them, every entry centred on the same middle.
+check "4:00 PM  72%" is font=small
+check "Continue Reading" below "4:00 PM  72%"
+check "Continue Reading" centered with "4:00 PM  72%"
+check "Library" below "Continue Reading"
+check "Library" centered with "Continue Reading"
+check "Settings" below "Dice"
+check "Settings" centered with "Dice"
+# The selected entry is bold, the others regular, all in the title face.
+check "Continue Reading" is font=title bold=yes
+check "Library" is font=title bold=no
+walk next : n
+check "Library" is bold=yes
+check "Continue Reading" is bold=no
+walk to-settings : n n n n
+check "Settings" is bold=yes
+walk wraps : p
+check "Settings" is bold=yes
+walk continue-reading : c
+walk library : n c
+walk dice : n n n c
+walk back-stays : b
+check "Continue Reading" is bold=yes
+walk tap-files board=touch : @Files
+# The Xteink X3 (528x792) has keys only: every screen the keys reach, on the
+# buttons board.
+walk x3-root board=buttons sizes=528x792 :
+walk x3-next board=buttons sizes=528x792 : n
+walk x3-to-settings board=buttons sizes=528x792 : n n n n
+walk x3-wraps board=buttons sizes=528x792 : p
+walk x3-continue-reading board=buttons sizes=528x792 : c
+walk x3-library board=buttons sizes=528x792 : n c
+walk x3-dice board=buttons sizes=528x792 : n n n c
+walk x3-back-stays board=buttons sizes=528x792 : b

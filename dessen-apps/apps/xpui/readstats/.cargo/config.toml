@@ -1,0 +1,15 @@
+# Reading Stats' own flags, appended to ../../.cargo/config.toml's when it is
+# built from this folder (`dsn build`, `cargo build --release`):
+# - LLVM's smaller inlining threshold, as dsn's app template sets it, so
+#   XPUI's generic code is called rather than copied;
+# - APP_MEM: it needs more than the 64 KB every board gives an app, so its
+#   manifest requires PSRAM, and it asks for up to 128 KB. This APP_MEM comes
+#   after the shared config's, so it wins.
+
+[target.riscv32im-unknown-none-elf]
+rustflags = [
+    "-C",
+    "llvm-args=-inline-threshold=23",
+    "-C",
+    "link-arg=--defsym=APP_MEM=131072",
+]

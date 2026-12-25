@@ -1,0 +1,38 @@
+[package]
+name = "nook_xpui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# dsn (the Dessen CLI) builds, tests, reports on and runs the app from this
+# folder: its menu entry (app.json), its icon and its tests are beside this file.
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "nook_xpui"
+path = "src/main.rs"
+test = false
+bench = false
+
+[features]
+# The test build: every XPUI component reports what it is to the screen tests
+# (dsn_describe), and the bookcase its cubbies and numbers (src/inspect.rs), so
+# the scenarios' checks can name them. `dsn test` builds with it; a release
+# build leaves it off and carries none of it.
+inspect = ["xpui/inspect", "xpui-dessen/inspect"]
+
+[dependencies]
+xpui.workspace = true
+xpui-dessen.workspace = true
+
+# The memory the app may use, in bytes: `dsn check` fails when one of them
+# grows past its number plus the slack. `dsn report --update-budget` writes it.
+[package.metadata.dessen.budget]
+asks = 61088
+code = 50840
+heap_peak = 2552
+stack_peak = 2580
+slack = 256

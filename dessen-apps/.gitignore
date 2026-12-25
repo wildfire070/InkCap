@@ -1,0 +1,6 @@
+build/
+target/
+.DS_Store
+# Local [patch] overrides (see .cargo/local.toml.example).
+.cargo/local.toml
+__pycache__/

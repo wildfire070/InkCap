@@ -1,0 +1,82 @@
+# Reading stats (home): cards from the session log in fixtures/readstats,
+# cut into pages, the empty state, and the CrossPoint Sync import
+# (fixtures/sync, its account, and fixtures/sync-server, the server's
+# answers).
+#
+# The first page is the summary tiles and the heatmap, with the book card
+# pinned to its foot; the other cards flow over the pages after it, with
+# the icons pinned to the foot of each. At 480x800 and 552x768 there are
+# three pages, at 800x480 four, at 1448x1072 two. Down turns every page but
+# the last, onto its first control; on the last, Up and Down walk the
+# icons, round.
+# Books have no covers but in the walks marked `covers` (dsn's stand-ins).
+app = readstats_xpui
+manifest = app.json
+board = both
+sizes = 480x800 800x480 552x768 1448x1072
+standards = taps actions
+
+walk page1 fs=fixtures/readstats expect="Today" :
+check bar is pushed=no
+check "Today" left of "Last 7 days"
+check "Continue reading" below "Total time"
+check not "Library" is shown
+walk focus-icon fs=fixtures/readstats : n
+walk page2 fs=fixtures/readstats expect="2/" : ^
+check "Library" below "Last 7 days (minutes)"
+check not "Continue reading" is shown
+walk page2-back fs=fixtures/readstats : ^ v
+walk page2-focus fs=fixtures/readstats : n n
+walk page2-focus-more fs=fixtures/readstats : n n n n n
+walk walk-all fs=fixtures/readstats : n n n n n n n n n n
+check "Library" left of "Files"
+check "Library" in one row with "OPDS"
+walk back-to-page1 fs=fixtures/readstats : ^ b
+walk leave fs=fixtures/readstats : b
+walk tap-empty-turns fs=fixtures/readstats board=touch expect="2/" : t99%,50%
+walk open-book fs=fixtures/readstats : c
+# Swiped to the last page whatever the size: the icons are there.
+walk open-settings fs=fixtures/readstats board=touch : ^ ^ ^ @Settings
+walk open-home fs=fixtures/readstats : n n c
+# Covers, as a reader with PSRAM gives them: the book card's cover at every
+# size, and read again when page 1 comes back. The heap peaks here.
+walk covers covers fs=fixtures/readstats expect="Continue reading" :
+check "Continue reading" below "Total time"
+walk covers-back covers fs=fixtures/readstats expect="Continue reading" : ^ b
+# One book read: Most read lists it alone (on page 2 at 480x800).
+walk one-book fs=fixtures/readstats-one-book sizes=480x800,552x768 expect="Most read" : ^
+check "Dune" below text "Most read"
+walk empty fs=empty expect="No reading sessions yet" :
+check "Dune" below "Continue reading"
+check "Frank Herbert" below "Dune"
+check "37%" below "Frank Herbert"
+check not "Library" is shown
+check not "Most read" is shown
+walk no-storage expect="need newer" :
+walk import-offer fs=fixtures/sync net=fixtures/sync-server expect="Import from CrossPoint Sync" :
+walk import fs=fixtures/sync net=fixtures/sync-server expect="Today" : c type:secret
+walk import-cancel fs=fixtures/sync net=fixtures/sync-server : c
+# Long titles and large figures (fixtures/readstats-long): every card keeps
+# to its column and the margin, and the tiles of a row are as wide as each
+# other. 320x800 with the desktop's fonts stands in for a reader's larger
+# fonts at 480x800 (an X4 Pro's or an EEGO A4's): "Books' worth read" does
+# not fit its tile there, as on the reader.
+walk long-tiles fs=fixtures/readstats-long sizes=480x800,800x480,552x768,1448x1072,1072x1448,320x800 expect="Today" :
+check group "Total time" inside pages
+check group "Today" at least as wide as group "Total time"
+check group "Total time" at least as wide as group "Today"
+walk long-totals fs=fixtures/readstats-long sizes=480x800,800x480,552x768,1448x1072,1072x1448,320x800 expect="Sessions" : ^ ^ ^
+check group "Books' worth read" inside pages
+check group "Best streak" at least as wide as group "Books' worth read"
+check group "Books' worth read" at least as wide as group "Best streak"
+check group "Sessions" at least as wide as group "Average session"
+check group "Average session" at least as wide as group "Sessions"
+check group "Sessions" at least as wide as group "Books' worth read"
+check group "Books' worth read" at least as wide as group "Sessions"
+# A long title gives way to its time, which stays in the card.
+walk long-most-read fs=fixtures/readstats-long sizes=480x800,552x768,320x800 expect="Most read" : ^
+check group "Most read" inside pages
+check group "Most read" aligned right with group "Time of day"
+check "66h 13m" inside group "Most read"
+check "2h 0m" inside group "Most read"
+check "66h 13m" right of "The Secret of Secrets, Book One of the Long Sequence"
