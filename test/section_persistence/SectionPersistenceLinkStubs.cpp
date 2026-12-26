@@ -137,6 +137,7 @@ std::unique_ptr<Page> Page::deserialize(FsFile& file, bool) {
 uint16_t Page::imageEstimateUnits(uint16_t, uint16_t) const { return 0; }
 
 void ComplexShaper::setDocumentLanguage(const char*) {}
+void ComplexShaper::releaseCache() {}
 
 bool testShapingProbeReady = true;
 bool ComplexShaper::probeRecovery(const shaping_recovery::Failures&) { return testShapingProbeReady; }

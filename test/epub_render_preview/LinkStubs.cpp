@@ -1,7 +1,10 @@
 // Narrow link-time stubs for the pieces of the real EPUB pipeline this tool
 // deliberately doesn't exercise: image decoding (test content is chosen to
-// have no <img> tags) and compact-table layout (not the focus of this CSS/
-// font-size verification pass). Everything else -- CssParser,
+// have no <img> tags), compact-table layout (not the focus of this CSS/
+// font-size verification pass), and SD-card drop-cap strikes (no SD-card
+// font content here either -- DropCapStrikeCache::select() only reaches
+// SdCardFontRegistry::parseFilename() when scanning a real card directory,
+// which this tool never does). Everything else -- CssParser,
 // ChapterHtmlSlimParser, ParsedText, TextBlock, Page (PageLine/
 // PageCssBorderBox/PageHorizontalRule/PageImage), ImageBlock, GfxRenderer,
 // BidiUtils -- is the real, production implementation.
@@ -9,6 +12,9 @@
 #include <Epub/hyphenation/Hyphenator.h>
 #include <Epub/parsers/PreviewBlockLocator.h>
 #include <Epub/tables/CompactTableLayout.h>
+#include <SdCardFontRegistry.h>
+
+bool SdCardFontRegistry::parseFilename(const char*, uint8_t&, uint8_t&) { return false; }
 
 std::vector<Hyphenator::BreakInfo> Hyphenator::breakOffsets(const std::string&, bool) { return {}; }
 

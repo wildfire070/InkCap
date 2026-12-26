@@ -294,6 +294,10 @@ constexpr int readerDrawerItemVisibilityBit(const ReaderDrawerCatalogItem item) 
       return 32;
     case ReaderDrawerCatalogItem::SetBookReaderSettingsAsDefault:
       return 33;
+    case ReaderDrawerCatalogItem::SearchBook:
+      return 34;
+    case ReaderDrawerCatalogItem::ZoomImage:
+      return 35;
     default:
       return -1;
   }
@@ -341,7 +345,7 @@ constexpr ReaderDrawerCatalog makeReaderDrawerCatalog(const ReaderDrawerAvailabi
   layout.add(ReaderDrawerCatalogItem::EmbeddedStyle);
 
   auto& more = catalog[static_cast<size_t>(ReaderDrawerTab::More)];
-  if (available.canZoomImage) more.add(ReaderDrawerCatalogItem::ZoomImage);
+  if (available.canZoomImage) addIfVisible(more, ReaderDrawerCatalogItem::ZoomImage);
   if (available.hasDictionary) {
     addIfVisible(more, ReaderDrawerCatalogItem::Lookup);
     addIfVisible(more, ReaderDrawerCatalogItem::LookupHistory);
@@ -349,7 +353,7 @@ constexpr ReaderDrawerCatalog makeReaderDrawerCatalog(const ReaderDrawerAvailabi
   addIfVisible(more, ReaderDrawerCatalogItem::SelectChapter);
   addIfVisible(more, ReaderDrawerCatalogItem::GoToPercent);
   if (available.hasStablePageNumbers) addIfVisible(more, ReaderDrawerCatalogItem::GoToStablePage);
-  if (available.canSearchBook) more.add(ReaderDrawerCatalogItem::SearchBook);
+  if (available.canSearchBook) addIfVisible(more, ReaderDrawerCatalogItem::SearchBook);
   addIfVisible(more, ReaderDrawerCatalogItem::AutoPageTurn);
   if (available.buttonDevice && available.globalStatsEnabled && available.bookStatsEnabled)
     addIfVisible(more, ReaderDrawerCatalogItem::ReadingStats);
