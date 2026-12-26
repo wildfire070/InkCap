@@ -45,8 +45,8 @@ struct ReaderSettingsSnapshot {
   uint8_t focusReadingEnabled = 0;
   uint8_t guideReadingEnabled = 0;
   uint8_t epubRenderMode = 0;
-  // Mirrors CrossPointSettings::INDEXING_FULL_SECTION (1); see characterSpacing above.
-  uint8_t indexingMethod = 1;
+  // Mirrors CrossPointSettings::INDEXING_INCREMENTAL (0); see characterSpacing above.
+  uint8_t indexingMethod = 0;
   char sdFontFamilyName[64] = "";
 };
 
@@ -133,6 +133,11 @@ constexpr std::array<uint8_t ReaderSettingsSnapshot::*, 19> READER_SETTING_FIELD
 // (18, 19) to (19, 20) -- see the v11-and-earlier remap in ReaderSettingsSnapshotIO.cpp.
 constexpr uint32_t IMAGE_GRAYSCALE_OVERRIDE = 1U << (READER_SETTING_FIELDS.size() - 1);
 constexpr uint32_t SD_FONT_FAMILY_OVERRIDE = 1U << READER_SETTING_FIELDS.size();
+// Bit for the indexingMethod field in READER_SETTING_FIELDS, used by the call site to drop a
+// per-book Full Section override on devices where CrossPointSettings::fullSectionIndexingAvailable()
+// is false (CrossPointSettings.h isn't included here, so that check stays at the call site).
+constexpr uint32_t INDEXING_METHOD_OVERRIDE = 1U << 17;
+static_assert(READER_SETTING_FIELDS[17] == &ReaderSettingsSnapshot::indexingMethod);
 // Character Spacing is ours, so it gets its own bit after upstream's fields instead of joining
 // the table (which would shift SD_FONT_FAMILY_OVERRIDE's bit inside already-written v10 files).
 constexpr uint32_t CHARACTER_SPACING_OVERRIDE = SD_FONT_FAMILY_OVERRIDE << 1;
