@@ -808,6 +808,15 @@ inline std::vector<SettingInfo> getSettingsList(const SdCardFontRegistry* regist
       removeEnumRawValue(*themeIt, static_cast<uint8_t>(CrossPointSettings::UI_THEME::CLASSIC));
       removeEnumRawValue(*themeIt, static_cast<uint8_t>(CrossPointSettings::UI_THEME::ROUNDEDRAFF));
     }
+  } else {
+    // Bookshelf needs a real touchscreen (folder tabs, tap-to-preview,
+    // long-press book menu): unlike Classic/RoundedRaff above, which are
+    // removed FROM touch boards, this is removed everywhere else.
+    const auto themeIt =
+        std::find_if(v.begin(), v.end(), [](const SettingInfo& s) { return s.nameId == StrId::STR_UI_THEME; });
+    if (themeIt != v.end()) {
+      removeEnumRawValue(*themeIt, static_cast<uint8_t>(CrossPointSettings::UI_THEME::BOOKSHELF));
+    }
   }
   if (!gpio.hasHomeKey()) {
     v.erase(std::remove_if(v.begin(), v.end(),

@@ -113,7 +113,12 @@ void UITheme::setTheme(CrossPointSettings::UI_THEME type) {
       currentMetrics = &BaseMetrics::values;
       break;
     case CrossPointSettings::UI_THEME::COVER_GRID:
+    case CrossPointSettings::UI_THEME::BOOKSHELF:
     case CrossPointSettings::UI_THEME::LYRA:
+      // Bookshelf, like Cover Grid, replaces Home's own rendering with a
+      // dedicated Activity (BookshelfActivity), not a BaseTheme subclass --
+      // every other screen (Settings, dialogs, the reader status bar) still
+      // needs a real theme, so it shares Lyra's the same way Cover Grid does.
       LOG_DBG("UI", "Using Lyra theme");
       currentTheme = std::make_unique<LyraTheme>();
       currentMetrics = &LyraMetrics::values;

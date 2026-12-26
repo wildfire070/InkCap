@@ -41,6 +41,7 @@
 #include "components/UITheme.h"
 #include "home/AlertActivity.h"
 #include "home/Ao3LibraryActivity.h"
+#include "home/BookshelfActivity.h"
 #include "home/CrashActivity.h"
 #include "home/FileBrowserActivity.h"
 #include "home/HomeActivity.h"
@@ -1434,6 +1435,18 @@ void ActivityManager::goHome(HomeMenuItem initialMenuItem, const HalDisplay::Ref
     }
   }
 #endif
+  // Bookshelf replaces Home with its own Activity (not a BaseTheme subclass,
+  // see UITheme::setTheme()) the same way the dessen Home Launcher above
+  // replaces it: a real folder-wide library browser needs LibraryActivity's
+  // own index-backed scrolling, which the bounded "recent books" list every
+  // other Home theme renders from cannot give it.
+  if (!forceDefaultHome && SETTINGS.uiTheme == CrossPointSettings::UI_THEME::BOOKSHELF) {
+    if (auto bookshelf = makeUniqueNoThrow<BookshelfActivity>(renderer, mappedInput)) {
+      replaceActivity(std::move(bookshelf));
+      return;
+    }
+    LOG_ERR("ACT", "OOM: bookshelf home");
+  }
   replaceActivity(std::make_unique<HomeActivity>(renderer, mappedInput, initialMenuItem, refreshMode,
                                                  std::move(initialBookPath)));
 }
