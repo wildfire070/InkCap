@@ -211,7 +211,7 @@ void BookFusionAuthActivity::render(RenderLock&&) {
   const auto pageHeight = renderer.getScreenHeight();
   const Rect screen = UITheme::getInstance().getScreenSafeArea(renderer, true, false);
 
-  const Rect header{0, metrics.topPadding, pageWidth, TouchHeaderBackButton::height(metrics, mappedInput)};
+  const Rect header = TouchHeaderBackButton::headerRect(renderer, mappedInput);
   if ((state == SUCCESS || state == FAILED) && mappedInput.hasTouchHardware()) {
     TouchHeaderBackButton::draw(renderer, header, tr(STR_BF_AUTH), false);
   } else {
@@ -219,8 +219,7 @@ void BookFusionAuthActivity::render(RenderLock&&) {
   }
 
   const int lineH = renderer.getLineHeight(UI_10_FONT_ID);
-  const int contentTop =
-      metrics.topPadding + TouchHeaderBackButton::height(metrics, mappedInput) + metrics.verticalSpacing;
+  const int contentTop = TouchHeaderBackButton::contentTop(renderer, mappedInput) + metrics.verticalSpacing;
 
   if (state == REQUESTING_CODE || state == CONNECTING) {
     renderer.drawCenteredText(UI_10_FONT_ID, (pageHeight - lineH) / 2, tr(STR_BF_WAITING));
