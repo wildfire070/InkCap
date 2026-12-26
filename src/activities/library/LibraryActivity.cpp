@@ -950,7 +950,7 @@ void LibraryActivity::handleInput(const LibraryInputBuffer::Event& input) {
       requestUpdate();
       return;
     }
-    const auto event = app.route(snap);
+    const auto event = routeUiWithHaptics(app, snap);
     if (app.invalidated()) requestUpdate();
     if (event) {
       pendingInput.clear();

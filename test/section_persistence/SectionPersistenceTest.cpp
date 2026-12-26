@@ -22,6 +22,8 @@
 #include <Arduino.h>
 #include <GfxRenderer.h>
 
+#include "Epub/css/CssImports.h"
+
 extern uint32_t testHyphenationIdentity;
 extern bool testShapingProbeReady;
 extern std::vector<BookMetadataCache::TocEntry> testTocEntries;
@@ -129,8 +131,12 @@ namespace {
 // AE, and add per-book auto-fit line spacing) retires 135/0xA1 through 137/0xA3 below in turn.
 // v138's own partial-build sentinel was bumped a second time, 0xA4 -> 0xA5, within the same sync --
 // another upstream branch had independently claimed 0xA4 for a different payload.
-constexpr uint8_t kFullVersion = 138;
-constexpr uint8_t kPartialVersion = 0xA5;
+// v139 (upstream): Follow local CSS imports in chapter order; also bumps the partial sentinel
+// 0xA5 -> 0xA6.
+constexpr uint8_t kFullVersion = 139;
+constexpr uint8_t kPartialVersion = 0xA6;
+constexpr uint8_t kPreCssImportOrderFullVersion = 138;  // former-current, superseded by v139
+constexpr uint8_t kPreCssImportOrderPartialVersion = 0xA5;  // (CSS imports follow chapter order)
 constexpr uint8_t kPreSecondAutoFitPartialVersion = 0xA4;  // v138's first partial stamp, superseded
                                                              // again by 0xA5 (see comment above)
 constexpr uint8_t kPreAutoFitFullVersion = 137;  // former-current, superseded by v138 (auto-fit line spacing)
@@ -346,6 +352,27 @@ class SectionPersistenceTest : public testing::Test {
 
 void storeText(const std::string& path, const std::string& contents) {
   Storage.put(path, std::vector<uint8_t>(contents.begin(), contents.end()));
+}
+
+TEST_F(SectionPersistenceTest, ReadsLeadingImportsInOrderAndStopsAtBodyRules) {
+  const std::string path = "/cache/style.css";
+  storeText(path, R"css(@charset "UTF-8";
+    /* @import "ignore.css"; */
+    @import url("nested/base.css") screen;
+    @import "print.css" print;
+    @import url(data:text/css;base64,QUJD);
+    @IMPORT '../accent.css' all;
+    @import url(other.css);
+    p { color: black; }
+    @import "late.css";)css");
+  FsFile file;
+  ASSERT_TRUE(Storage.openFileForRead("test", path, file));
+  std::string link;
+  for (const auto expected : {"nested/base.css", "../accent.css", "other.css", ""}) {
+    ASSERT_TRUE(CssImports::next(file, file.size(), link));
+    EXPECT_EQ(link, expected);
+  }
+  file.close();
 }
 
 void createPriorCache(SectionHarness& harness) {
@@ -1470,7 +1497,8 @@ TEST_F(SectionPersistenceTest, RejectsPreviousCompleteAndSuspendedLayoutVersions
     for (const auto version :
          {kPreOrnamentFullVersion, uint8_t{0x86},  // 0x86: never a real complete version; used
                                                     // transiently as a partial stamp during ornament-fix testing
-          kPreOrnamentPartialVersion, kPreAutoFitFullVersion, kPreAutoFitPartialVersion, kPreArabicAeFullVersion,
+          kPreOrnamentPartialVersion, kPreCssImportOrderFullVersion, kPreCssImportOrderPartialVersion,
+          kPreAutoFitFullVersion, kPreAutoFitPartialVersion, kPreArabicAeFullVersion,
           kPreArabicAePartialVersion, kPreScopedChapterCssFullVersion, kPreScopedChapterCssPartialVersion,
           kPreSecondAutoFitPartialVersion,
           partial ? kPreBookmarkCorrectionPartialVersion : kPreBookmarkCorrectionFullVersion,

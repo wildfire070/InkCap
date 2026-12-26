@@ -42,33 +42,36 @@
 #include "fontIds.h"
 
 namespace {
-constexpr int kContentInsetX4 = 20;
-constexpr int kContentInsetX3 = 75;
-constexpr int kTopInset = 20;
-constexpr int kCoverCornerRadius = 8;
-constexpr int kStatsColumnWidth = 105;
-constexpr int kStatsColumnWidthWide = 120;
-constexpr int kCoverStatsGap = 15;
-constexpr int kPairInwardShiftX3 = 15;
+constexpr int kStatLabelFont = device_ui::compactChromeFontId(SMALL_FONT_ID);
+constexpr int kFooterLabelFont = device_ui::compactChromeFontId(UI_10_FONT_ID);
+constexpr int kDashboardTitleFont = device_ui::compactChromeFontId(UI_12_FONT_ID);
+constexpr int kContentInsetX4 = device_ui::pixels(20);
+constexpr int kContentInsetX3 = device_ui::pixels(75);
+constexpr int kTopInset = device_ui::pixels(20);
+constexpr int kCoverCornerRadius = device_ui::pixels(8);
+constexpr int kStatsColumnWidth = device_ui::pixels(105);
+constexpr int kStatsColumnWidthWide = device_ui::pixels(120);
+constexpr int kCoverStatsGap = device_ui::pixels(15);
+constexpr int kPairInwardShiftX3 = device_ui::pixels(15);
 #if FREEINK_DEVICE_EEGO_A4
-constexpr int kExtraContentInset = 20;
+constexpr int kExtraContentInset = device_ui::pixels(20);
 #else
 constexpr int kExtraContentInset = 0;
 #endif
-constexpr int kTitleTopGap = 28;
-constexpr int kTitleChapterGap = 8;
+constexpr int kTitleTopGap = device_ui::pixels(28);
+constexpr int kTitleChapterGap = device_ui::pixels(8);
 constexpr int kBookTitleMaxLines = 2;
 constexpr int kBookChapterMaxLines = 2;
 constexpr int kFooterIconSize = 24;
-constexpr int kFooterIconTextGap = 18;
-constexpr int kFooterBottomGap = 57;
-constexpr int kCompanionColumnBottomMargin = 16;
-constexpr int kFooterPairGap = 12;
+constexpr int kFooterIconTextGap = device_ui::pixels(18);
+constexpr int kFooterBottomGap = device_ui::pixels(57);
+constexpr int kCompanionColumnBottomMargin = device_ui::pixels(16);
+constexpr int kFooterPairGap = device_ui::pixels(12);
 constexpr int kStatsRowCount = 7;
 constexpr int kStatsRowCountX4 = 6;
-constexpr int kStatsValueLabelGap = 1;
+constexpr int kStatsValueLabelGap = device_ui::pixels(1);
 
-bool isWideScreen(const GfxRenderer& renderer) { return renderer.getScreenWidth() >= 560; }
+bool isWideScreen(const GfxRenderer& renderer) { return renderer.getScreenWidth() >= device_ui::pixels(560); }
 
 // Upstream's own layoutForContent() below inlines an equivalent inset
 // computation for its own Rect math, but coverRectForScreen()/
@@ -108,7 +111,7 @@ fui::TextStyle readerTypeTextStyle() {
 
 int readerTypeFooterHeight(const GfxRenderer& renderer, const int footerWidth) {
   fui::GfxRendererTarget target(renderer);
-  target.setFont(fui::GfxRendererTarget::FONT_SMALL, UI_10_FONT_ID);
+  target.setFont(fui::GfxRendererTarget::FONT_SMALL, kFooterLabelFont);
   const auto style = readerTypeTextStyle();
   const auto width = static_cast<int16_t>(readerTypeTextWidth(footerWidth));
   // Reserve the tallest possible translated label, independent of reading statistics.
@@ -143,22 +146,24 @@ DashboardLayout layoutForContent(const GfxRenderer& renderer, Rect content) {
   content.height -= topInset;
 
   const int footerH = halClock.isAvailable() ? readerTypeFooterHeight(renderer, content.width)
-                                             : renderer.getLineHeight(UI_12_FONT_ID) + kStatsValueLabelGap +
-                                                   renderer.getLineHeight(UI_10_FONT_ID);
+                                             : renderer.getLineHeight(kDashboardTitleFont) + kStatsValueLabelGap +
+                                                   renderer.getLineHeight(kFooterLabelFont);
   const int bottom = content.y + content.height;
   const int footerCenter = std::max(content.y + footerH / 2, bottom - std::max(kFooterBottomGap, (footerH + 1) / 2));
   const Rect footer{content.x, footerCenter - footerH / 2, content.width, footerH};
   // Tracking can change while Home retains its cover buffer. Keep the artwork
   // geometry stable; disabling stats only hides the footer, not its reserved space.
   const int textBottom = footer.y - kTitleChapterGap;
-  const int textH =
-      (kBookTitleMaxLines + kBookChapterMaxLines) * renderer.getLineHeight(renderer.filenameFontId(UI_12_FONT_ID)) +
-      kTitleTopGap + kTitleChapterGap;
-  const int blockH = std::max(0, std::min(DashboardMetrics::homeCoverImageHeight, textBottom - content.y - textH));
+  const int textH = (kBookTitleMaxLines + kBookChapterMaxLines) *
+                        renderer.getLineHeight(renderer.filenameFontId(kDashboardTitleFont)) +
+                    kTitleTopGap + kTitleChapterGap;
+  const int blockH =
+      std::max(0, std::min(device_ui::pixels(DashboardMetrics::homeCoverImageHeight), textBottom - content.y - textH));
   const int statsW = std::min(content.width, isWideScreen(renderer) ? kStatsColumnWidthWide : kStatsColumnWidth);
   const Rect coverArea{content.x, content.y, std::max(0, content.width - statsW - kCoverStatsGap), blockH};
-  const Rect cover = CalibratedThemeLayout::fitCover(coverArea, DashboardMetrics::homeCoverImageWidth,
-                                                     DashboardMetrics::homeCoverImageHeight, false);
+  const Rect cover =
+      CalibratedThemeLayout::fitCover(coverArea, device_ui::pixels(DashboardMetrics::homeCoverImageWidth),
+                                      device_ui::pixels(DashboardMetrics::homeCoverImageHeight), false);
   const int statsLeft = cover.x + cover.width + kCoverStatsGap;
   const Rect stats{statsLeft, content.y, std::max(0, right - statsLeft), blockH};
   const int textY = content.y + blockH + kTitleTopGap;
@@ -217,15 +222,16 @@ void drawMissingBookCover(const GfxRenderer& renderer, const Rect& coverRect, co
   constexpr int textPadding = 14;
   const int textW = coverRect.width - textPadding * 2;
   const char* title = book.title.empty() ? book.path.c_str() : book.title.c_str();
-  const int lineH = renderer.getLineHeight(renderer.filenameFontId(UI_12_FONT_ID));
+  const int lineH = renderer.getLineHeight(renderer.filenameFontId(kDashboardTitleFont));
   const int maxLines = std::max(0, std::min(4, (coverRect.height - 88) / lineH));
   if (maxLines == 0) return;
   auto titleLines =
-      renderer.wrappedText(renderer.filenameFontId(UI_12_FONT_ID), title, textW, maxLines, EpdFontFamily::BOLD);
+      renderer.wrappedText(renderer.filenameFontId(kDashboardTitleFont), title, textW, maxLines, EpdFontFamily::BOLD);
   int textY = coverRect.y + std::max(80, (coverRect.height - static_cast<int>(titleLines.size()) * lineH) / 2);
   for (const auto& line : titleLines) {
-    const int lineW = renderer.getTextWidth(renderer.filenameFontId(UI_12_FONT_ID), line.c_str(), EpdFontFamily::BOLD);
-    renderer.drawText(renderer.filenameFontId(UI_12_FONT_ID), coverRect.x + (coverRect.width - lineW) / 2, textY,
+    const int lineW =
+        renderer.getTextWidth(renderer.filenameFontId(kDashboardTitleFont), line.c_str(), EpdFontFamily::BOLD);
+    renderer.drawText(renderer.filenameFontId(kDashboardTitleFont), coverRect.x + (coverRect.width - lineW) / 2, textY,
                       line.c_str(), true, EpdFontFamily::BOLD);
     textY += lineH;
   }
@@ -350,8 +356,8 @@ float pagesPerMinute(const uint32_t totalPagesTurned, const uint32_t totalReadin
 const char* dayCountText(const uint16_t days) { return days == 1 ? tr(STR_STATS_DAY) : tr(STR_STATS_DAYS); }
 
 int statsBlockHeight(const GfxRenderer& renderer) {
-  const int valueLineH = renderer.getLineHeight(UI_12_FONT_ID);
-  const int labelLineH = renderer.getLineHeight(SMALL_FONT_ID);
+  const int valueLineH = renderer.getLineHeight(kDashboardTitleFont);
+  const int labelLineH = renderer.getLineHeight(kStatLabelFont);
   return valueLineH + kStatsValueLabelGap + labelLineH;
 }
 
@@ -366,9 +372,9 @@ int statsBlockTop(const Rect& coverRect, const int index, const int blockH, cons
 void drawStatsRow(const GfxRenderer& renderer, const Rect& bounds, const int y, const char* value, const char* label,
                   const bool black = true) {
   if (y < bounds.y || y + statsBlockHeight(renderer) > bounds.y + bounds.height) return;
-  const int valueLineH = renderer.getLineHeight(UI_12_FONT_ID);
-  drawRightAlignedText(renderer, UI_12_FONT_ID, bounds, y, value, true, black);
-  drawRightAlignedText(renderer, SMALL_FONT_ID, bounds, y + valueLineH + kStatsValueLabelGap, label, false, black);
+  const int valueLineH = renderer.getLineHeight(kDashboardTitleFont);
+  drawRightAlignedText(renderer, kDashboardTitleFont, bounds, y, value, true, black);
+  drawRightAlignedText(renderer, kStatLabelFont, bounds, y + valueLineH + kStatsValueLabelGap, label, false, black);
 }
 
 void drawDashboardStats(const GfxRenderer& renderer, const Rect& coverRect, const BookReadingStats* stats,
@@ -578,31 +584,31 @@ void formatStreakStat(const GlobalReadingStats* globalStats, char* buf, const si
 
 void drawIconLabel(const GfxRenderer& renderer, const uint8_t* icon, const int iconX, const int centerY,
                    const char* label, const int maxTextW, const bool inverted = false) {
-  const std::string visibleLabel = renderer.truncatedText(UI_10_FONT_ID, label, maxTextW);
-  const int lineH = renderer.getLineHeight(UI_10_FONT_ID);
+  const std::string visibleLabel = renderer.truncatedText(kFooterLabelFont, label, maxTextW);
+  const int lineH = renderer.getLineHeight(kFooterLabelFont);
   if (inverted) {
     renderer.drawIconInverted(icon, iconX, centerY - kFooterIconSize / 2, kFooterIconSize, kFooterIconSize);
   } else {
     renderer.drawIcon(icon, iconX, centerY - kFooterIconSize / 2, kFooterIconSize, kFooterIconSize);
   }
-  renderer.drawText(UI_10_FONT_ID, iconX + kFooterIconSize + kFooterIconTextGap, centerY - lineH / 2,
+  renderer.drawText(kFooterLabelFont, iconX + kFooterIconSize + kFooterIconTextGap, centerY - lineH / 2,
                     visibleLabel.c_str(), !inverted);
 }
 
 void drawLeftAnchoredFooterStat(const GfxRenderer& renderer, const int labelX, const int centerY, const int maxTextW,
                                 const char* value, const char* label, const bool inverted = false) {
-  const int valueLineH = renderer.getLineHeight(UI_12_FONT_ID);
-  const int labelLineH = renderer.getLineHeight(UI_10_FONT_ID);
+  const int valueLineH = renderer.getLineHeight(kDashboardTitleFont);
+  const int labelLineH = renderer.getLineHeight(kFooterLabelFont);
   const int totalH = valueLineH + kStatsValueLabelGap + labelLineH;
-  const auto visibleValue = renderer.truncatedText(UI_12_FONT_ID, value, maxTextW, EpdFontFamily::BOLD);
-  const int valueW = renderer.getTextWidth(UI_12_FONT_ID, visibleValue.c_str(), EpdFontFamily::BOLD);
-  const std::string visibleLabel = renderer.truncatedText(UI_10_FONT_ID, label, maxTextW);
-  const int labelW = renderer.getTextWidth(UI_10_FONT_ID, visibleLabel.c_str());
+  const auto visibleValue = renderer.truncatedText(kDashboardTitleFont, value, maxTextW, EpdFontFamily::BOLD);
+  const int valueW = renderer.getTextWidth(kDashboardTitleFont, visibleValue.c_str(), EpdFontFamily::BOLD);
+  const std::string visibleLabel = renderer.truncatedText(kFooterLabelFont, label, maxTextW);
+  const int labelW = renderer.getTextWidth(kFooterLabelFont, visibleLabel.c_str());
   const int topY = centerY - totalH / 2;
   const int blockW = std::max(labelW, valueW);
-  renderer.drawText(UI_12_FONT_ID, labelX + (blockW - valueW) / 2, topY, visibleValue.c_str(), !inverted,
+  renderer.drawText(kDashboardTitleFont, labelX + (blockW - valueW) / 2, topY, visibleValue.c_str(), !inverted,
                     EpdFontFamily::BOLD);
-  renderer.drawText(UI_10_FONT_ID, labelX + (blockW - labelW) / 2, topY + valueLineH + kStatsValueLabelGap,
+  renderer.drawText(kFooterLabelFont, labelX + (blockW - labelW) / 2, topY + valueLineH + kStatsValueLabelGap,
                     visibleLabel.c_str(), !inverted);
 }
 
@@ -678,13 +684,14 @@ void drawBookText(const GfxRenderer& renderer, const Rect& text, const RecentBoo
                   const char* currentChapterTitle, const bool black = true) {
   const int textW = text.width;
   const char* title = book.title.empty() ? book.path.c_str() : book.title.c_str();
-  auto titleLines = renderer.wrappedText(renderer.filenameFontId(UI_12_FONT_ID), title, textW, kBookTitleMaxLines,
+  auto titleLines = renderer.wrappedText(renderer.filenameFontId(kDashboardTitleFont), title, textW, kBookTitleMaxLines,
                                          EpdFontFamily::BOLD);
   int textY = text.y;
-  const int titleLineH = renderer.getLineHeight(renderer.filenameFontId(UI_12_FONT_ID));
+  const int titleLineH = renderer.getLineHeight(renderer.filenameFontId(kDashboardTitleFont));
   for (const auto& line : titleLines) {
     if (textY + titleLineH > text.y + text.height) break;
-    renderer.drawText(renderer.filenameFontId(UI_12_FONT_ID), text.x, textY, line.c_str(), black, EpdFontFamily::BOLD);
+    renderer.drawText(renderer.filenameFontId(kDashboardTitleFont), text.x, textY, line.c_str(), black,
+                      EpdFontFamily::BOLD);
     textY += titleLineH;
   }
 
@@ -692,11 +699,11 @@ void drawBookText(const GfxRenderer& renderer, const Rect& text, const RecentBoo
       (currentChapterTitle != nullptr && currentChapterTitle[0] != '\0') ? currentChapterTitle : book.author.c_str();
   if (subtitle != nullptr && subtitle[0] != '\0') {
     auto subtitleLines =
-        renderer.wrappedText(renderer.filenameFontId(UI_12_FONT_ID), subtitle, textW, kBookChapterMaxLines);
+        renderer.wrappedText(renderer.filenameFontId(kDashboardTitleFont), subtitle, textW, kBookChapterMaxLines);
     int subtitleY = textY + kTitleChapterGap;
     for (const auto& line : subtitleLines) {
       if (subtitleY + titleLineH > text.y + text.height) break;
-      renderer.drawText(renderer.filenameFontId(UI_12_FONT_ID), text.x, subtitleY, line.c_str(), black);
+      renderer.drawText(renderer.filenameFontId(kDashboardTitleFont), text.x, subtitleY, line.c_str(), black);
       subtitleY += titleLineH;
     }
   }
@@ -704,11 +711,8 @@ void drawBookText(const GfxRenderer& renderer, const Rect& text, const RecentBoo
 }  // namespace
 
 Rect DashboardTheme::getHomeCoverRect(const GfxRenderer& renderer) {
-  const auto& metrics = UITheme::getInstance().getMetrics();
-  const auto safe = UITheme::getInstance().getScreenSafeArea(renderer, true, false);
-  const int top = metrics.homeTopPadding + UITheme::getHeaderRect(renderer, 0).y - metrics.topPadding;
-  return layoutForContent(renderer, CalibratedThemeLayout::content(
-                                        renderer, Rect{safe.x, top, safe.width, metrics.homeCoverTileHeight}, true))
+  return layoutForContent(renderer,
+                          CalibratedThemeLayout::content(renderer, CalibratedThemeLayout::homeTile(renderer), true))
       .cover;
 }
 

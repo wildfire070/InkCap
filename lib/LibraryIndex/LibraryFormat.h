@@ -35,7 +35,7 @@ inline constexpr uint32_t CLIX_UNKNOWN_SERIES_POSITION = 0xFFFFFFFFu;
 // Bump when the fold, the article table, or a permutation's sort key changes.
 // Forces fold and ranks to be rebuilt while firstSeen values are preserved, so
 // arrival history survives.
-// Deliberately far from upstream's own counter (1-3 so far): our article table differs from any
+// Deliberately far from upstream's own counter (1-4 so far): our article table differs from any
 // upstream revision, so an index written by upstream's numbering must never read as current.
 inline constexpr uint8_t CLIX_FOLD_VERSION = 20;
 
@@ -107,7 +107,7 @@ struct ClixRecord {
   uint8_t authorKeyLen;
   uint8_t metadataStatus;
   char fold[CLIX_FOLD_BYTES];
-  char authorKey[CLIX_AUTHOR_KEY_BYTES];
+  char authorKey[CLIX_AUTHOR_KEY_BYTES];  // marker + 64-bit fingerprint, not identity
   uint32_t modificationTime;
 };
 static_assert(sizeof(ClixRecord) == 128, "ClixRecord must be exactly 128 bytes");

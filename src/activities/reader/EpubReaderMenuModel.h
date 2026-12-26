@@ -9,6 +9,8 @@ enum class EpubReaderMenuAction : uint8_t {
   FOOTNOTES,
   GO_TO_PERCENT,
   GO_TO_STABLE_PAGE,
+  SEARCH_BOOK,
+  ZOOM_IMAGE,
   AUTO_PAGE_TURN,
   ROTATE_SCREEN,
   SCREENSHOT,
@@ -123,6 +125,8 @@ enum class ReaderDrawerCatalogItem : uint8_t {
   SelectChapter,
   GoToPercent,
   GoToStablePage,
+  SearchBook,
+  ZoomImage,
   BookmarkToggle,
   ViewBookmarks,
   Screenshot,
@@ -190,6 +194,9 @@ struct ReaderDrawerAvailability {
   bool globalStatsEnabled = true;
   bool bookStatsEnabled = true;
   bool hasBookReaderOverrides = false;
+  bool fullSectionIndexingAvailable = true;
+  bool canSearchBook = true;
+  bool canZoomImage = false;
 };
 
 struct ReaderDrawerTabCatalog {
@@ -334,6 +341,7 @@ constexpr ReaderDrawerCatalog makeReaderDrawerCatalog(const ReaderDrawerAvailabi
   layout.add(ReaderDrawerCatalogItem::EmbeddedStyle);
 
   auto& more = catalog[static_cast<size_t>(ReaderDrawerTab::More)];
+  if (available.canZoomImage) more.add(ReaderDrawerCatalogItem::ZoomImage);
   if (available.hasDictionary) {
     addIfVisible(more, ReaderDrawerCatalogItem::Lookup);
     addIfVisible(more, ReaderDrawerCatalogItem::LookupHistory);
@@ -341,6 +349,7 @@ constexpr ReaderDrawerCatalog makeReaderDrawerCatalog(const ReaderDrawerAvailabi
   addIfVisible(more, ReaderDrawerCatalogItem::SelectChapter);
   addIfVisible(more, ReaderDrawerCatalogItem::GoToPercent);
   if (available.hasStablePageNumbers) addIfVisible(more, ReaderDrawerCatalogItem::GoToStablePage);
+  if (available.canSearchBook) more.add(ReaderDrawerCatalogItem::SearchBook);
   addIfVisible(more, ReaderDrawerCatalogItem::AutoPageTurn);
   if (available.buttonDevice && available.globalStatsEnabled && available.bookStatsEnabled)
     addIfVisible(more, ReaderDrawerCatalogItem::ReadingStats);
@@ -372,7 +381,7 @@ constexpr ReaderDrawerCatalog makeReaderDrawerCatalog(const ReaderDrawerAvailabi
 #endif
   addIfVisible(settings, ReaderDrawerCatalogItem::BookDictionary);
   addIfVisible(settings, ReaderDrawerCatalogItem::RenderMode);
-  addIfVisible(settings, ReaderDrawerCatalogItem::IndexingMethod);
+  if (available.fullSectionIndexingAvailable) addIfVisible(settings, ReaderDrawerCatalogItem::IndexingMethod);
   if (available.isAo3Book) {
     addIfVisible(settings, ReaderDrawerCatalogItem::CycleStatus);
   } else {

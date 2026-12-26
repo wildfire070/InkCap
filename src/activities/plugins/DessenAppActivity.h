@@ -2,8 +2,10 @@
 #if CROSSPOINT_DESSEN_APPS
 
 #include <FreeInkUIGfxRenderer.h>
+#include <Memory.h>
 #include <freeink/DessenFreeInk.h>
 
+#include <atomic>
 #include <memory>
 #include <string>
 
@@ -14,19 +16,21 @@
 // full-screen. The app draws through the same FreeInkUI target as the
 // firmware's own screens and receives confirm/back/prev/next/tap events.
 // Holding Back for a second always leaves, so an app cannot trap the user.
-//
-// Ported from crosspoint-reader's "feat: Adds dessen runtime for custom home
-// launchers" (#4559, a7821a29). A touch board's own Back tap (its rect comes
-// from CrosspointServices::backRect(), which the app itself registers via the
-// back_button syscall) is folded into Back locally in loop(), rather than
-// through a global tap-target singleton wired into MappedInputManager -- this
-// keeps the port from touching any shared input-handling code.
 class DessenAppActivity final : public Activity {
  public:
   DessenAppActivity(GfxRenderer& renderer, MappedInputManager& mappedInput, std::string appPath,
-                    bool homeLauncher = false);
+                    bool homeLauncher = false, bool fromCatalog = false);
 
   void onEnter() override;
+  void onExit() override;
+  bool isHomeActivity() const override { return homeLauncher; }
+  bool isUsableBootScreen() const override { return false; }
+#if CROSSINK_HAS_NATIVE_GRAY16
+  // A guest redraw may be incremental; its retained overlay snapshot contains only BW.
+  bool wantsNativeGrayFrame() const override { return false; }
+#endif
+  bool allowGlobalHomeSwipeGesture() const override { return false; }
+  bool allowFrontlightPanelGesture() const override { return frameStored; }
   void loop() override;
   void render(RenderLock&&) override;
   bool handleHomeGesture() override;
@@ -43,6 +47,7 @@ class DessenAppActivity final : public Activity {
 #endif
 
   bool loadApp();
+  void releaseGuest();  // caller holds RenderLock
   // home: the reader pressed Home, so leave as Home does.
   void leaveApp(bool home = false);
   void openKeyboard();       // service asked for text input
@@ -51,8 +56,9 @@ class DessenAppActivity final : public Activity {
 
   std::string appPath;
   const bool homeLauncher;
+  const bool fromCatalog;
   freeink::ui::GfxRendererTarget uiTarget;
-  std::unique_ptr<uint8_t[]> memory;
+  HeapByteBuffer memory;
   // host, pendingInput: written by the render task and by loop() under RenderLock.
   dessen::FreeInkHost host;
   freeink::ui::InputSnapshot pendingInput{};
@@ -62,7 +68,15 @@ class DessenAppActivity final : public Activity {
   // system overlay (e.g. the frontlight panel) pops: the app is parked in
   // wait_event and cannot repaint itself, so the overlay would otherwise linger
   // until the app next draws.
-  bool frameStored = false;
+  std::atomic<bool> frameStored{false};
+  bool loaded = false;
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+  bool firstRefresh = true;
+#endif
+  HeapByteBuffer savedFrame;
+  // A frame the app refreshed while the Back that stopped its download was
+  // on the way: kept off the panel, shown only if that Back draws nothing.
+  bool frameHeld = false;
 };
 
 #endif  // CROSSPOINT_DESSEN_APPS

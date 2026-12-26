@@ -503,6 +503,8 @@ bool SdCardFontManager::loadScalable(const SdCardFontFamilyInfo& family, GfxRend
         derive(3, *scalable_[0], 700, true);
       }
     }
+    for (unsigned i = 1; i < 4; ++i)
+      if (scalable_[i]) scalable_[i]->setEmphasized();
     refreshScalableHash();
     loadedFamilyName_ = family.name;
     temporaryScalable_ = temporary;

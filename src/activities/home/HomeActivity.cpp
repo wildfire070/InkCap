@@ -4,6 +4,7 @@
 #include <Epub.h>
 #include <FsHelpers.h>
 #include <GfxRenderer.h>
+#include <HalClock.h>
 #include <HalDisplay.h>
 #include <HalStorage.h>
 #include <I18n.h>
@@ -37,8 +38,10 @@
 #include "ClippingStore.h"
 #include "CrossPointSettings.h"
 #include "CrossPointState.h"
+#include "DeviceCapabilities.h"
 #include "FilenameFontSystem.h"
 #include "GlobalActions.h"
+#include "HapticFeedback.h"
 #include "KOReaderCredentialStore.h"
 #include "MappedInputManager.h"
 #include "OpdsServerStore.h"
@@ -53,6 +56,7 @@
 #include "components/UITheme.h"
 #include "components/themes/dashboard/DashboardTheme.h"
 #include "components/themes/lyra/LyraCarouselTheme.h"
+#include "components/themes/minimal/CalibratedThemeLayout.h"
 #include "components/themes/minimal/MinimalTheme.h"
 #include "fontIds.h"
 #include "util/Ao3ReceiveUtils.h"
@@ -114,6 +118,10 @@ struct HomeMenuEntries {
 
   const HomeMenuEntry& operator[](int index) const { return entries[index]; }
 };
+
+void buzzAcceptedHomeTouch(const bool fromTouch) {
+  if (fromTouch) haptic_feedback::touch();
+}
 
 bool containsPoint(const Rect& rect, const int x, const int y) {
   return x >= rect.x && x < rect.x + rect.width && y >= rect.y && y < rect.y + rect.height;
@@ -440,9 +448,10 @@ void buildCarouselCacheKey(const std::vector<RecentBook>& recentBooks, const Gfx
   // headers and menus are drawn live, so reading cannot invalidate this cache.
   key += SETTINGS.screenInverted ? "dark:1" : "dark:0";
   key += "safe-home:1";
-  // Centered artwork uses the current safe area and follows its rotation.
-  key += "carousel-centered:2";
+  // Cached cover and title positions depend on the orientation and safe viewport.
+  key += "centered-carousel:2";
   key += static_cast<char>(renderer.getOrientation());
+  key += SETTINGS.displayStatusBar.asReaderConfig().hasTextItems(halClock.isAvailable()) ? '1' : '0';
   for (const auto edge : renderer.getViewableInsets().edges) key += static_cast<char>(edge);
   // Artwork positions follow the global header's reserved space.
   if (SETTINGS.displayStatusBarTextSize != 0) {
@@ -2086,6 +2095,7 @@ void HomeActivity::loop() {
       return;
     }
     if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
+      buzzAcceptedHomeTouch(mappedInput.isCapacitiveFrontEdge(MappedInputManager::Button::Confirm, true));
       activateCoverGridSelection();
       return;
     }
@@ -2146,7 +2156,8 @@ void HomeActivity::loop() {
         minimalMenuIndex = menuCount - 1;
       }
 
-      auto activateMinimalMenuAction = [this, &menuItems]() {
+      auto activateMinimalMenuAction = [this, &menuItems](const bool fromTouch) {
+        buzzAcceptedHomeTouch(fromTouch);
         switch (menuItems[minimalMenuIndex].action) {
           case HomeMenuAction::BrowseFiles:
             onFileBrowserOpen();
@@ -2192,7 +2203,7 @@ void HomeActivity::loop() {
       }
       if (mappedInput.wasItemTapped(touchedMenuIndex) && touchedMenuIndex >= 0 && touchedMenuIndex < menuCount) {
         minimalMenuIndex = touchedMenuIndex;
-        activateMinimalMenuAction();
+        activateMinimalMenuAction(true);
         return;
       }
 
@@ -2235,7 +2246,7 @@ void HomeActivity::loop() {
         return;
       }
       if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
-        activateMinimalMenuAction();
+        activateMinimalMenuAction(mappedInput.isCapacitiveFrontEdge(MappedInputManager::Button::Confirm, true));
       }
       return;
     }
@@ -2295,7 +2306,8 @@ void HomeActivity::loop() {
       }
     }
 
-    auto activateMinimalHomeNav = [this](int index) {
+    auto activateMinimalHomeNav = [this](const int index, const bool fromTouch) {
+      buzzAcceptedHomeTouch(fromTouch);
       switch (index) {
         case 0:
           minimalMenuOpen = true;
@@ -2332,7 +2344,7 @@ void HomeActivity::loop() {
     }
     if (mappedInput.wasItemTapped(touchedHomeNav) && touchedHomeNav >= 0 && touchedHomeNav < homeNavCount) {
       minimalHomeNavIndex = touchedHomeNav;
-      activateMinimalHomeNav(minimalHomeNavIndex);
+      activateMinimalHomeNav(minimalHomeNavIndex, true);
       return;
     }
     if (mappedInput.wasCoverTapped(touchedBookIndex) && touchedBookIndex >= 0 && !recentBooks.empty()) {
@@ -2343,23 +2355,23 @@ void HomeActivity::loop() {
 
     if (releasedFrontButton == HalGPIO::BTN_BACK) {
       minimalHomeNavIndex = 0;
-      activateMinimalHomeNav(minimalHomeNavIndex);
+      activateMinimalHomeNav(minimalHomeNavIndex, false);
       return;
     }
     if (releasedFrontButton == HalGPIO::BTN_CONFIRM) {
-      minimalHomeNavIndex = 1;
-      activateMinimalHomeNav(minimalHomeNavIndex);
+      if (!mappedInput.wasSideShortcutSelectReleased() || minimalHomeNavIndex < 0) minimalHomeNavIndex = 1;
+      activateMinimalHomeNav(minimalHomeNavIndex, false);
       return;
     }
     if (releasedFrontButton == HalGPIO::BTN_LEFT) {
       minimalHomeNavIndex = 2;
-      activateMinimalHomeNav(minimalHomeNavIndex);
+      activateMinimalHomeNav(minimalHomeNavIndex, deviceUsesMetalioFrontButtons());
       return;
     }
     if (releasedFrontButton == HalGPIO::BTN_RIGHT) {
       if (!recentBooks.empty()) {
         minimalHomeNavIndex = 3;
-        activateMinimalHomeNav(minimalHomeNavIndex);
+        activateMinimalHomeNav(minimalHomeNavIndex, deviceUsesMetalioFrontButtons());
       }
       return;
     }
@@ -2414,7 +2426,8 @@ void HomeActivity::loop() {
     return;
   }
 
-  auto activateHomeMenuAction = [this](const HomeMenuAction action) {
+  auto activateHomeMenuAction = [this](const HomeMenuAction action, const bool fromTouch) {
+    buzzAcceptedHomeTouch(fromTouch);
     switch (action) {
       case HomeMenuAction::BrowseFiles:
         onFileBrowserOpen();
@@ -2454,9 +2467,10 @@ void HomeActivity::loop() {
     }
   };
 
-  auto activateSelectedHomeItem = [this, visibleBookCount, &activateHomeMenuAction]() {
+  auto activateSelectedHomeItem = [this, visibleBookCount, &activateHomeMenuAction](const bool fromTouch) {
     const auto& metrics = UITheme::getInstance().getMetrics();
     if (!metrics.homeContinueReadingInMenu && selectorIndex < visibleBookCount) {
+      buzzAcceptedHomeTouch(fromTouch);
       openHomeBook(recentBooks[selectorIndex].path);
       return;
     }
@@ -2470,7 +2484,7 @@ void HomeActivity::loop() {
       return;
     }
 
-    activateHomeMenuAction(menuItems[menuSelectedIndex].action);
+    activateHomeMenuAction(menuItems[menuSelectedIndex].action, fromTouch);
   };
 
   if (homeBookSwapLongPressHandled) {
@@ -2512,7 +2526,7 @@ void HomeActivity::loop() {
         carouselMenuTouchDownIndex = -1;
         const auto menuItems = buildHomeMenuItems(hasOpdsServers, hasAo3Library, hasBookFusion, hasPlugins,
                                                   hasReadingStats, hasBookmarks, hasClippings);
-        activateHomeMenuAction(menuItems[touchedMenuIndex].action);
+        activateHomeMenuAction(menuItems[touchedMenuIndex].action, true);
         return true;
       }
 
@@ -2521,28 +2535,26 @@ void HomeActivity::loop() {
           (activate ? mappedInput.wasCoverTapped(bookIndex) : mappedInput.wasCoverTouchedDown(bookIndex))) {
         bookIndex = std::clamp(bookIndex, 0, bookCount - 1);
         const int previousSelectorIndex = selectorIndex;
-        const bool wasSelectedAtTouchStart = !activate && inCarouselRow && previousSelectorIndex == bookIndex;
+        if (!activate) {
+          // A contact on a neighboring cover might start a swipe, not a tap.
+          // Keep the original selection until the gesture is known.
+          carouselCoverTouchDownIndex = bookIndex;
+          carouselCoverTouchDownWasSelected = inCarouselRow && previousSelectorIndex == bookIndex;
+          return true;
+        }
         const bool shouldActivateBook =
             activate && ((carouselCoverTouchDownIndex == bookIndex && carouselCoverTouchDownWasSelected) ||
                          (carouselCoverTouchDownIndex < 0 && inCarouselRow && previousSelectorIndex == bookIndex));
         selectorIndex = bookIndex;
         lastCarouselBookIndex = bookIndex;
-        if (!activate) {
-          carouselCoverTouchDownIndex = bookIndex;
-          carouselCoverTouchDownWasSelected = wasSelectedAtTouchStart;
-        } else {
-          carouselCoverTouchDownIndex = -1;
-          carouselCoverTouchDownWasSelected = false;
-        }
+        carouselCoverTouchDownIndex = -1;
+        carouselCoverTouchDownWasSelected = false;
         if (selectorIndex != previousSelectorIndex) {
           invalidateCoverCache();
-          // Touch-down returns early so the selected cover can repaint before
-          // the finger lifts; keep the stats/context used by the next action
-          // in sync with that new selection.
           updateHighlightedBookContext(false);
         }
         if (shouldActivateBook) {
-          activateSelectedHomeItem();
+          activateSelectedHomeItem(true);
         } else if (selectorIndex != previousSelectorIndex) {
           requestUpdate();
         }
@@ -2556,6 +2568,10 @@ void HomeActivity::loop() {
     }
     if (!hasCarouselSwipe && handleTouch(/*activate=*/true)) {
       return;
+    }
+    if (hasCarouselSwipe || mappedInput.wasScreenTouchReleased()) {
+      carouselCoverTouchDownIndex = -1;
+      carouselCoverTouchDownWasSelected = false;
     }
     // A release outside the icon strip (including a cancelled tap) must clear
     // the transient touch highlight without changing carousel selection.
@@ -2657,7 +2673,7 @@ void HomeActivity::loop() {
         const int previousSelectorIndex = selectorIndex;
         selectorIndex = metrics.homeContinueReadingInMenu ? 0 : touchedBookIndex;
         if (activate) {
-          activateSelectedHomeItem();
+          activateSelectedHomeItem(true);
         } else if (selectorIndex != previousSelectorIndex) {
           requestUpdate();
         }
@@ -2670,7 +2686,7 @@ void HomeActivity::loop() {
         const int previousSelectorIndex = selectorIndex;
         selectorIndex = getHomeMenuSelectionOffset(recentBooks) + touchedMenuIndex;
         if (activate) {
-          activateSelectedHomeItem();
+          activateSelectedHomeItem(true);
         } else if (selectorIndex != previousSelectorIndex) {
           requestUpdate();
         }
@@ -2720,8 +2736,9 @@ void HomeActivity::loop() {
     updateHighlightedBookContext();
   }
 
-  if (mappedInput.wasReleased(MappedInputManager::Button::Confirm) && !(isCarousel && mappedInput.hasTouchHardware())) {
-    activateSelectedHomeItem();
+  if ((!carouselTouchOnly || mappedInput.wasSideShortcutSelectReleased()) &&
+      mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
+    activateSelectedHomeItem(mappedInput.isCapacitiveFrontEdge(MappedInputManager::Button::Confirm, true));
   }
 }
 
@@ -2839,7 +2856,7 @@ void HomeActivity::render(RenderLock&&) {
       const Rect minimalMenuRect{safe.x, homeTop, safe.width, std::max(0, safe.y + safe.height - homeTop)};
       homeMenuPageItems = GUI.getButtonMenuPageItems(renderer, minimalMenuRect, static_cast<int>(menuItems.size()));
       GUI.drawButtonMenu(
-          renderer, minimalMenuRect, static_cast<int>(menuItems.size()), minimalMenuIndex,
+          renderer, CalibratedThemeLayout::homeMenu(renderer), static_cast<int>(menuItems.size()), minimalMenuIndex,
           [&menuItems](int index) { return menuItems[index].label; },
           [&menuItems](int index) { return menuItems[index].icon; });
       if (showMinimalHomeButtonHints(mappedInput)) {
@@ -2854,14 +2871,14 @@ void HomeActivity::render(RenderLock&&) {
     bool bufferRestored = coverBufferStored && restoreCoverBuffer();
     GUI.drawHeader(renderer, UITheme::getHeaderRect(renderer, metrics.homeTopPadding), nullptr);
 
-    coverRectX = safe.x;
-    coverRectY = homeTop;
-    coverRectW = safe.width;
-    coverRectH = metrics.homeCoverTileHeight;
+    const Rect tile = CalibratedThemeLayout::homeTile(renderer);
+    coverRectX = tile.x;
+    coverRectY = tile.y;
+    coverRectW = tile.width;
+    coverRectH = tile.height;
 
-    GUI.drawRecentBookCover(renderer, Rect{safe.x, homeTop, safe.width, metrics.homeCoverTileHeight}, recentBooks,
-                            selectorIndex, coverRendered, coverBufferStored, bufferRestored,
-                            std::bind(&HomeActivity::storeCoverBuffer, this),
+    GUI.drawRecentBookCover(renderer, tile, recentBooks, selectorIndex, coverRendered, coverBufferStored,
+                            bufferRestored, std::bind(&HomeActivity::storeCoverBuffer, this),
                             (isDashboardTheme() || hasAnyBookStats(currentBookStats)) ? &currentBookStats : nullptr,
                             currentBookProgressPercent, &globalStats, currentBookChapterTitle.c_str());
 

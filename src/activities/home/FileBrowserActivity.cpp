@@ -1581,7 +1581,7 @@ void FileBrowserActivity::loop() {
           return;
         }
       }
-      const auto event = app.route(snap);
+      const auto event = routeUiWithHaptics(app, snap);
       // No pressed-state repaint: the render it triggers would drop a slow
       // tap's release inside the uiReady window (tap-to-activate needed two
       // taps), and it costs a second e-ink refresh per tap.
@@ -1967,7 +1967,7 @@ void FileBrowserActivity::listScreen(UiApp::ScreenType& screen, void* user) {
 }
 
 bool FileBrowserActivity::showsSideButtonHints() const {
-  return mode == Mode::PickDirectory && !mappedInput.hasTouchHardware() && entryCount() > 0;
+  return mode == Mode::PickDirectory && UITheme::shouldShowSideButtonHints(renderer) && entryCount() > 0;
 }
 
 Rect FileBrowserActivity::listHeaderRect() const {
@@ -1986,7 +1986,7 @@ void FileBrowserActivity::buildListScreen(UiApp::ScreenType& screen) {
                      showsSideButtonHints());
 
   if (mode == Mode::Books && mappedInput.hasTouchHardware()) {
-    const auto backLayout = TouchHeaderBackButton::layout(header);
+    const auto backLayout = TouchHeaderBackButton::navigationLayout(renderer, header);
     const fui::Rect settingsRect{static_cast<int16_t>(header.x + header.width - backLayout.iconRect.width),
                                  static_cast<int16_t>(backLayout.iconRect.y),
                                  static_cast<int16_t>(backLayout.iconRect.width),
@@ -1996,7 +1996,8 @@ void FileBrowserActivity::buildListScreen(UiApp::ScreenType& screen) {
     settings.styles = fui::plainStyles(fui::Paint::solid(fui::Color::Black));
     settings.minTouchSize = screen.theme().minTouchSize;
     screen.button(settings, settingsRect);
-    const auto icon = fui::bitmapFromIcon(icon_sliders_horizontal_24);
+    const auto icon = fui::bitmapFromIcon(
+        uiLucideIcon(icon_sliders_horizontal_24, std::min(settingsRect.width, settingsRect.height)));
     const auto iconWidth = static_cast<int16_t>(icon.width);
     const auto iconHeight = static_cast<int16_t>(icon.height);
     const int16_t iconX = static_cast<int16_t>(settingsRect.x + (settingsRect.width - iconWidth) / 2);
@@ -2160,9 +2161,9 @@ void FileBrowserActivity::buildListScreen(UiApp::ScreenType& screen) {
     // other book (status START, i.e. not AO3-indexed) falls back to upstream's
     // plain finished-checkmark based on its own reading-completion cache.
     item.icon = isBookFusion
-                    ? listIconFor(UIIcon::BookFusion, twoLineRows ? 32 : 24)
+                    ? listIconFor(UIIcon::BookFusion, twoLineRows ? 32 : 24, props.rowHeight)
                     : (rowStatus == BookStatus::START && isFinishedBook(entry, fullPath))
-                          ? listIconFor(UIIcon::BookCheck, twoLineRows ? 32 : 24)
+                          ? listIconFor(UIIcon::BookCheck, twoLineRows ? 32 : 24, props.rowHeight)
                           : listIconForBookStatus(UITheme::getFileIcon(entry), rowStatus, isMarkedForLater,
                                                   twoLineRows ? 32 : 24);
     item.actionValue = static_cast<int16_t>(usesVirtualList ? entryIndex : i);

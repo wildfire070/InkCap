@@ -4,15 +4,19 @@
 #include <HalStorage.h>
 #include <FreeInkUIGfxRenderer.h>
 #include <FreeInkUIIcon.h>
+#include <components/lists/toggle-row.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cstdint>
 
 #include "BookFusionBookIdStore.h"
+#include "HapticFeedback.h"
 #include "MappedInputManager.h"
 #include "components/UIScale.h"
 #include "components/UITheme.h"
 #include "components/UIThemeTokens.h"
+#include "components/UiIconScale.h"
 #include "components/icons/icon_ao3.h"
 #include "components/icons/icon_bookfusion.h"
 #include "components/icons/bookStatusIcons.h"
@@ -21,6 +25,17 @@
 
 // Shared glue for activities hosting a FreeInkApp: the font-bound render
 // target and the touch snapshot FreeInkApp routing consumes.
+
+// The UI reports only actions accepted by the published hit regions. Do not
+// buzz for missed taps, scrolling, or continuous slider-drag frames.
+template <class App>
+inline freeink::ui::ActionEvent routeUiWithHaptics(App& app, const freeink::ui::InputSnapshot& snapshot) {
+  const auto event = app.route(snapshot);
+  if (haptic_feedback::shouldBuzzOnTouch(static_cast<bool>(event), snapshot.touchReleased, event.dragPermille)) {
+    haptic_feedback::touch(event.longPress);
+  }
+  return event;
+}
 
 // Bind the uiScale fonts before FreeInkApp's constructor derives its theme
 // metrics from the body font's line height.
@@ -134,79 +149,79 @@ inline void applySharedUiTheme(freeink::ui::FreeInkApp<MaxInteractions, MaxHandl
 // the next render.
 // Firmware UIIcon -> FreeInkUI bitmap for list rows (SDK-format icons only;
 // the legacy drawIcon assets use a different bit layout). Two crisp sizes:
-// 24 for single-line rows, 32 for label+subtitle rows.
-inline freeink::ui::BitmapRef listIconFor(const UIIcon icon, const int size = 24) {
+// 24 for single-line rows, 32 for label+subtitle rows, before device scaling.
+inline freeink::ui::BitmapRef listIconFor(const UIIcon icon, const int size = 24, const int maxSide = 32767) {
   if (size >= 32) {
     switch (icon) {
       case UIIcon::Folder:
-        return freeink::ui::bitmapFromIcon(icon_folder_32);
+        return freeink::ui::bitmapFromIcon(uiLucideIcon(icon_folder_32, maxSide));
       case UIIcon::Text:
-        return freeink::ui::bitmapFromIcon(icon_file_text_32);
+        return freeink::ui::bitmapFromIcon(uiLucideIcon(icon_file_text_32, maxSide));
       case UIIcon::Image:
-        return freeink::ui::bitmapFromIcon(icon_image_32);
+        return freeink::ui::bitmapFromIcon(uiLucideIcon(icon_image_32, maxSide));
       case UIIcon::Book:
-        return freeink::ui::bitmapFromIcon(icon_book_32);
+        return freeink::ui::bitmapFromIcon(uiLucideIcon(icon_book_32, maxSide));
       case UIIcon::BookCheck:
-        return freeink::ui::bitmapFromIcon(icon_book_check_32);
+        return freeink::ui::bitmapFromIcon(uiLucideIcon(icon_book_check_32, maxSide));
       case UIIcon::File:
-        return freeink::ui::bitmapFromIcon(icon_file_32);
+        return freeink::ui::bitmapFromIcon(uiLucideIcon(icon_file_32, maxSide));
       case UIIcon::Wifi:
-        return freeink::ui::bitmapFromIcon(icon_wifi_32);
+        return freeink::ui::bitmapFromIcon(uiLucideIcon(icon_wifi_32, maxSide));
       case UIIcon::Library:
-        return freeink::ui::bitmapFromIcon(icon_landmark_32);
+        return freeink::ui::bitmapFromIcon(uiLucideIcon(icon_landmark_32, maxSide));
       case UIIcon::Opds:
-        return freeink::ui::bitmapFromIcon(icon_lyra_library_32);
+        return freeink::ui::bitmapFromIcon(uiLucideIcon(icon_lyra_library_32, maxSide));
       case UIIcon::Hotspot:
-        return freeink::ui::bitmapFromIcon(icon_radio_tower_32);
+        return freeink::ui::bitmapFromIcon(uiLucideIcon(icon_radio_tower_32, maxSide));
       case UIIcon::BookFusion:
-        return freeink::ui::bitmapFromIcon(icon_bookfusion_32);
+        return freeink::ui::bitmapFromIcon(uiLucideIcon(icon_bookfusion_32, maxSide));
       case UIIcon::Ao3:
-        return freeink::ui::bitmapFromIcon(icon_ao3_32);
+        return freeink::ui::bitmapFromIcon(uiLucideIcon(icon_ao3_32, maxSide));
       case UIIcon::Star:
-        return freeink::ui::bitmapFromIcon(icon_star_32);
+        return freeink::ui::bitmapFromIcon(uiLucideIcon(icon_star_32, maxSide));
       case UIIcon::Check:
-        return freeink::ui::bitmapFromIcon(icon_check_32);
+        return freeink::ui::bitmapFromIcon(uiLucideIcon(icon_check_32, maxSide));
       case UIIcon::Arrow:
-        return freeink::ui::bitmapFromIcon(icon_corner_down_right_32);
+        return freeink::ui::bitmapFromIcon(uiLucideIcon(icon_corner_down_right_32, maxSide));
       case UIIcon::Files:
-        return freeink::ui::bitmapFromIcon(icon_files_32);
+        return freeink::ui::bitmapFromIcon(uiLucideIcon(icon_files_32, maxSide));
       default:
         return {};
     }
   }
   switch (icon) {
     case UIIcon::Folder:
-      return freeink::ui::bitmapFromIcon(icon_folder_24);
+      return freeink::ui::bitmapFromIcon(uiLucideIcon(icon_folder_24, maxSide));
     case UIIcon::Text:
-      return freeink::ui::bitmapFromIcon(icon_file_text_24);
+      return freeink::ui::bitmapFromIcon(uiLucideIcon(icon_file_text_24, maxSide));
     case UIIcon::Image:
-      return freeink::ui::bitmapFromIcon(icon_image_24);
+      return freeink::ui::bitmapFromIcon(uiLucideIcon(icon_image_24, maxSide));
     case UIIcon::Book:
-      return freeink::ui::bitmapFromIcon(icon_book_24);
+      return freeink::ui::bitmapFromIcon(uiLucideIcon(icon_book_24, maxSide));
     case UIIcon::BookCheck:
-      return freeink::ui::bitmapFromIcon(icon_book_check_24);
+      return freeink::ui::bitmapFromIcon(uiLucideIcon(icon_book_check_24, maxSide));
     case UIIcon::File:
-      return freeink::ui::bitmapFromIcon(icon_file_24);
+      return freeink::ui::bitmapFromIcon(uiLucideIcon(icon_file_24, maxSide));
     case UIIcon::Wifi:
-      return freeink::ui::bitmapFromIcon(icon_wifi_24);
+      return freeink::ui::bitmapFromIcon(uiLucideIcon(icon_wifi_24, maxSide));
     case UIIcon::Library:
-      return freeink::ui::bitmapFromIcon(icon_landmark_24);
+      return freeink::ui::bitmapFromIcon(uiLucideIcon(icon_landmark_24, maxSide));
     case UIIcon::Opds:
-      return freeink::ui::bitmapFromIcon(icon_lyra_library_24);
+      return freeink::ui::bitmapFromIcon(uiLucideIcon(icon_lyra_library_24, maxSide));
     case UIIcon::Hotspot:
-      return freeink::ui::bitmapFromIcon(icon_radio_tower_24);
+      return freeink::ui::bitmapFromIcon(uiLucideIcon(icon_radio_tower_24, maxSide));
     case UIIcon::BookFusion:
-      return freeink::ui::bitmapFromIcon(icon_bookfusion_24);
+      return freeink::ui::bitmapFromIcon(uiLucideIcon(icon_bookfusion_24, maxSide));
     case UIIcon::Ao3:
-      return freeink::ui::bitmapFromIcon(icon_ao3_24);
+      return freeink::ui::bitmapFromIcon(uiLucideIcon(icon_ao3_24, maxSide));
     case UIIcon::Star:
-      return freeink::ui::bitmapFromIcon(icon_star_24);
+      return freeink::ui::bitmapFromIcon(uiLucideIcon(icon_star_24, maxSide));
     case UIIcon::Check:
-      return freeink::ui::bitmapFromIcon(icon_check_24);
+      return freeink::ui::bitmapFromIcon(uiLucideIcon(icon_check_24, maxSide));
     case UIIcon::Arrow:
-      return freeink::ui::bitmapFromIcon(icon_corner_down_right_24);
+      return freeink::ui::bitmapFromIcon(uiLucideIcon(icon_corner_down_right_24, maxSide));
     case UIIcon::Files:
-      return freeink::ui::bitmapFromIcon(icon_files_24);
+      return freeink::ui::bitmapFromIcon(uiLucideIcon(icon_files_24, maxSide));
     default:
       return {};
   }
@@ -305,6 +320,46 @@ inline bool isAo3FicPath(const std::string& bookPath) {
 // Blank-cover placeholder mark: AO3 fics get the AO3 logo, other books the open book.
 inline const freeink::Icon& blankCoverIconFor(const std::string& bookPath) {
   return isAo3FicPath(bookPath) ? icon_ao3_32 : icon_book_open_32;
+}
+
+// The caller resolves and lays out the physical mask before drawing.
+inline void drawLucideUiIcon(const GfxRenderer& renderer, const freeink::Icon& physical, const int x, const int y,
+                             const bool foregroundBlack = true) {
+  drawLucideIcon(renderer, physical, x, y, foregroundBlack);
+}
+
+// Keep the switch and label in separate horizontal lanes on dense screens.
+template <typename Screen>
+inline void drawUiToggleRow(Screen& screen, freeink::ui::ToggleRowProps toggle, const int16_t height = 0) {
+  if constexpr (device_ui::scaled) {
+    const int actualHeight = height > 0 ? height : screen.theme().rowHeight;
+    toggle.toggleWidth = device_ui::pixels(toggle.toggleWidth);
+    toggle.toggleHeight = std::min(device_ui::pixels(toggle.toggleHeight), actualHeight);
+    toggle.knobInset = device_ui::pixels(toggle.knobInset);
+    toggle.borderWidth = device_ui::pixels(toggle.borderWidth);
+    const auto& row = toggle.row;
+    const int labelWidth = screen.body().width - 2 * row.sidePadding - toggle.toggleWidth - row.textGap;
+    if (row.label && labelWidth <= 0) {
+      toggle.row.label = nullptr;
+    } else if (row.label &&
+               screen.target().measureText(row.labelText.font, row.label, row.labelText).width > labelWidth) {
+      // Reuse the SDK's UTF-8-aware ellipsis; consume its buffer synchronously.
+      auto style = row.labelText;
+      style.maxLines = 1;
+      bool drawn = false;
+      freeink::ui::layoutText(
+          screen.target(),
+          freeink::ui::Rect{0, 0, static_cast<int16_t>(labelWidth), static_cast<int16_t>(actualHeight)}, row.label,
+          style, [&](const char* label, freeink::ui::Rect) {
+            toggle.row.label = label;
+            screen.toggleRow(toggle, height);
+            drawn = true;
+          });
+      if (drawn) return;
+      toggle.row.label = nullptr;
+    }
+  }
+  screen.toggleRow(toggle, height);
 }
 
 // Scroll semantics shared by every FreeInkUI list screen: swipes move the

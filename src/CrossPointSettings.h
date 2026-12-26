@@ -10,6 +10,7 @@
 #include <iosfwd>
 #include <mutex>
 
+#include "BoardFontSizes.h"
 #include "ReaderFontSizeStep.h"
 #include "TiltSensitivity.h"
 #include "util/ButtonPressTiming.h"
@@ -184,6 +185,8 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
     TWO_FINGER_SWIPE_TOGGLE_PAGE_TURN_GESTURES,
     TWO_FINGER_SWIPE_ROTATE_CCW,
     TWO_FINGER_SWIPE_ROTATE_CW,
+    TWO_FINGER_SWIPE_SEARCH_BOOK,
+    TWO_FINGER_SWIPE_ZOOM_IMAGE = 16,
     TWO_FINGER_SWIPE_ACTION_COUNT,
   };
 
@@ -312,6 +315,9 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
     // This branch's own AO3_RECEIVE (above) shifts every upstream value here by +1.
     ROTATE_CCW = 42,
     ROTATE_CW = 43,
+    // Upstream's later additions land after ROTATE_CW, so they need no further shift.
+    SEARCH_BOOK = 44,
+    ZOOM_IMAGE = 45,
     SHORT_PWRBTN_COUNT
   };
 
@@ -358,6 +364,8 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
     CHORD_TOGGLE_PAGE_TURN_GESTURES = 36,
     CHORD_ROTATE_CCW = 37,
     CHORD_ROTATE_CW = 38,
+    CHORD_SEARCH_BOOK = 39,
+    CHORD_ZOOM_IMAGE = 40,
     POWER_CHORD_ACTION_COUNT
   };
 
@@ -413,6 +421,8 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
 
   enum INDEXING_METHOD { INDEXING_INCREMENTAL = 0, INDEXING_FULL_SECTION = 1, INDEXING_METHOD_COUNT };
   static uint8_t defaultIndexingMethod();
+  static bool fullSectionIndexingAvailable();
+  static uint8_t normalizeIndexingMethod(uint8_t value);
 
   enum TILT_PAGE_TURN { TILT_OFF = 0, TILT_ON = 1, TILT_PAGE_TURN_COUNT };
   enum TILT_PAGE_TURN_DIRECTION {
@@ -461,6 +471,9 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
     // This branch's own LONG_MENU_AO3_RECEIVE (above) shifts every upstream value here by +1.
     LONG_MENU_ROTATE_CCW = 31,
     LONG_MENU_ROTATE_CW = 32,
+    // Upstream's later additions land after LONG_MENU_ROTATE_CW, so they need no further shift.
+    LONG_MENU_SEARCH_BOOK = 33,
+    LONG_MENU_ZOOM_IMAGE = 34,
     LONG_PRESS_MENU_ACTION_COUNT
   };
 
@@ -600,6 +613,16 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   // Up + Down shortcut action. On touch hardware, while the reader touchscreen
   // is disabled, this chord instead opens Settings as the recovery route.
   uint8_t sideButtonChordAction = CHORD_DISABLED;
+  enum HAPTIC_STRENGTH : uint8_t { HAPTIC_LOW = 0, HAPTIC_MEDIUM = 1, HAPTIC_HIGH = 2 };
+  uint8_t hapticPageTurns = 0;
+  uint8_t hapticMenus = 0;
+  uint8_t hapticStrength = HAPTIC_HIGH;
+  // Outside the shared shortcut action IDs; preserve Select on older settings.
+  static constexpr uint8_t SIDE_SHORTCUT_SELECT = 255;
+  static constexpr uint8_t SIDE_SHORTCUT_READER_MENU = 254;
+  uint8_t sideShortcutPressAction = SIDE_SHORTCUT_SELECT;
+  uint8_t sideShortcutDoubleTapAction = IGNORE;
+  uint8_t sideShortcutLongPressAction = IGNORE;
   // X4 Pro capacitive Home-key actions. Values below SHORT_PWRBTN_COUNT map
   // directly to the matching power-button shortcut action.
   uint8_t homeButtonTapAction = HOME_BUTTON_BACK_HOME;
@@ -647,7 +670,7 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   uint8_t fontFamily = LEXENDDECA;
   // The physical reader size selected by the user. Built-in and SD-card font
   // families resolve this to their closest available file.
-  uint8_t readerFontPointSize = 14;
+  uint8_t readerFontPointSize = DEFAULT_READER_POINT_SIZE;
   // Transient compatibility state for JSON settings written before fontSize
   // stored a point size. SdCardFontSystem resolves it once the family catalog
   // is available, then persists readerFontPointSize.
@@ -689,7 +712,11 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   // Legacy Hide Battery % choice, read only to migrate into per-bar battery styles.
   uint8_t hideBatteryPercentage = HIDE_NEVER;
   // Long-press page turn button behavior
-  uint8_t longPressButtonBehavior = OFF;  // Legacy binary migration only.
+  uint8_t longPressButtonBehavior = OFF;         // Legacy binary migration only.
+  uint8_t frontButtonLeftShort = PREVIOUS_PAGE;  // Metalio reader only.
+  uint8_t frontButtonRightShort = PAGE_TURN;
+  uint8_t frontButtonLeftDouble = IGNORE;
+  uint8_t frontButtonRightDouble = IGNORE;
   uint8_t frontButtonLeftLong = IGNORE;
   uint8_t frontButtonRightLong = IGNORE;
   // UI Theme
@@ -737,6 +764,10 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   uint8_t companionOnHome = 1;
   uint8_t batteryLogging = 0;
   uint8_t pluginsEnabled = 0;
+#if CROSSPOINT_DESSEN_APPS
+  // Absolute SD path of an installed custom Home launcher. Empty uses built-in Home.
+  char customHomeApp[256] = {};
+#endif
   uint8_t pluginHubPromptHidden = 0;
   // Show hidden files/directories (starting with '.') in the file browser (0 = hidden, 1 = show)
   uint8_t showHiddenFiles = 0;
@@ -773,6 +804,8 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   uint8_t imageGrayscale = 1;
   // Long-press Confirm (menu button) quick action in reader (0 = off)
   uint8_t longPressMenuAction = LONG_MENU_OFF;
+  // Keep the saved value portable without using it for Metalio’s separate Select/Home keys.
+  uint8_t effectiveLongPressMenuAction() const;
   // Long-press Back quick action in reader (defaults to the historical file browser shortcut)
   uint8_t longPressBackAction = LONG_MENU_FILE_BROWSER;
   // Five reusable reader commands and their single owning shortcut. Keep these
@@ -789,7 +822,11 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   // category-less entries so they stay out of the Settings screen. Writes are
   // debounced by the panel (saved once on exit), not per slider tick.
   uint8_t frontlightBrightness = 60;
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS || defined(SIMULATOR_DEVICE_METALIO_EINK4_PLUS)
+  uint8_t frontlightWarmth = 75;  // The Plus looks cool at the generic midpoint.
+#else
   uint8_t frontlightWarmth = 50;  // 0 = cool .. 100 = warm
+#endif
   uint8_t frontlightOn = 0;
 #if FREEINK_DEVICE_PICCO
   enum class SlideSwitchAction : uint8_t { Light, NightMode, TouchControls, TiltPageTurn };
@@ -910,6 +947,7 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   bool shouldTrackReadingStats() const { return trackReadingStats != 0; }
   static const char* getDefaultDeviceName();
   const char* getEffectiveDeviceName() const;
+  const char* getShortDeviceName() const;
   uint16_t getReadingIdleTimeThresholdSeconds() const;
 
   // Callback to resolve SD card font IDs. Set by SdCardFontSystem::begin().
@@ -950,7 +988,8 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   uint8_t writeSettings(HalFile& file, bool count_only = false) const;
 
   bool saveToFile() const;
-  bool loadFromFile();
+  // The boot inventory may prove the primary exists without transaction sidecars.
+  bool loadFromFile(bool knownCleanPrimary = false);
   static const char* getFilePath() { return "/.crosspoint/crossink-settings.json"; }
   void toJson(JsonDocument& doc) const;
   bool fromJson(JsonVariantConst doc, bool importingCrossPoint = false);

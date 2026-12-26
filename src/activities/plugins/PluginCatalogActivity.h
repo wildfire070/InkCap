@@ -27,7 +27,7 @@ struct PluginRef {
   std::string pickerValue;   // installed version (if valid) and optional chevron
   std::string manifestPath;  // device.json path, "" for a web-only plugin
 #if CROSSPOINT_DESSEN_APPS
-  std::string appPath;  // app.bin path when the plugin ships an on-device app
+  std::string appPath;
 #endif
   PluginLocations::DeviceKind deviceKind = PluginLocations::DeviceKind::None;
 };

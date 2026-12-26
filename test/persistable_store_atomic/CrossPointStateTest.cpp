@@ -113,3 +113,7 @@ TEST_F(CrossPointStateTest, RestoresCompleteLegacyTemporaryStateOnBoot) {
   EXPECT_TRUE(Storage.exists(STATE_PATH));
   EXPECT_FALSE(Storage.exists((std::string(STATE_PATH) + ".tmp").c_str()));
 }
+// Upstream added tests here for its own readerActivityLoadCount/discardInterruptedResume/
+// takeReaderResumePath mechanism -- this branch replaced that with ReaderBootGuard (lives in
+// RTC memory, see main.cpp and CrossPointState.cpp's own retirement comment), so those members
+// don't exist here and the tests don't apply.

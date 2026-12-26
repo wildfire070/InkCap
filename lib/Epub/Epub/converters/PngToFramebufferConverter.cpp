@@ -227,9 +227,10 @@ void mappedPngRow(void* user, int dstY, const uint8_t* levels, int width) {
   auto* ctx = static_cast<PngContext*>(user);
   const int outY = ctx->config->y + dstY;
   // Prefetch calls (picture-prefetch-on-page-turn) warm the pixel cache for an
-  // upcoming page without touching the live framebuffer -- see the pngDrawCallback
-  // paint-gating below for why pw must stay untouched in that case.
-  const bool paint = !ctx->config->cacheOnly;
+  // upcoming page, and pixel-buffer decodes (zoom/pan) fill their own buffer --
+  // neither touches the live framebuffer -- see the pngDrawCallback paint-gating
+  // below for why pw must stay untouched in either case.
+  const bool paint = !ctx->config->offscreen();
   auto& pw = ctx->pixelWriter;
   if (paint) pw.beginRow(outY);
   DirectCacheWriter cw;
@@ -302,11 +303,12 @@ int pngDrawCallback(PNGDRAW* pDraw) {
 
   // Pre-compute orientation and render-mode state once per callback.
   // Prefetch calls (picture-prefetch-on-page-turn) warm the pixel cache for an
-  // upcoming page without touching the live framebuffer. pw stays uninitialized
-  // and unused in that case -- the caller's one-time ctx.pixelWriter.init() is
-  // itself skipped when cacheOnly, so it never reads current renderer/panel
-  // state (write target, render mode) that has nothing to do with this decode.
-  const bool paint = !ctx->config->cacheOnly;
+  // upcoming page, and pixel-buffer decodes (zoom/pan) fill their own buffer --
+  // neither touches the live framebuffer. pw stays uninitialized and unused in
+  // that case -- the caller's one-time ctx.pixelWriter.init() is itself skipped
+  // when offscreen, so it never reads current renderer/panel state (write
+  // target, render mode) that has nothing to do with either kind of decode.
+  const bool paint = !ctx->config->offscreen();
   auto& pw = ctx->pixelWriter;
 
   for (int dstY = firstDstY; dstY < endDstY; dstY++) {
@@ -391,6 +393,7 @@ bool PngToFramebufferConverter::getDimensionsStatic(const std::string& imagePath
 
 bool PngToFramebufferConverter::decodeToFramebuffer(const std::string& imagePath, GfxRenderer& renderer,
                                                     const RenderConfig& config) {
+  if (!config.validOutput()) return false;
   if (!MemoryBudget::hasHeapForImageDecoder("PNG", "PNG", PNG_DECODER_APPROX_SIZE)) {
     return false;
   }
@@ -405,8 +408,8 @@ bool PngToFramebufferConverter::decodeToFramebuffer(const std::string& imagePath
   PngContext ctx;
   ctx.renderer = &renderer;
   ctx.config = &config;
-  ctx.screenWidth = renderer.getScreenWidth();
-  ctx.screenHeight = renderer.getScreenHeight();
+  ctx.screenWidth = config.offscreen() ? config.maxWidth : renderer.getScreenWidth();
+  ctx.screenHeight = config.offscreen() ? config.maxHeight : renderer.getScreenHeight();
 
   int rc = config.sourceData ? png->openRAM(const_cast<uint8_t*>(config.sourceData),
                                             static_cast<int>(config.sourceSize), pngDrawCallback)
@@ -502,8 +505,10 @@ bool PngToFramebufferConverter::decodeToFramebuffer(const std::string& imagePath
   // unlike the old full-image buffer it neither competes with the ~44KB decoder
   // nor forces larger images to skip caching - which previously meant a full
   // re-decode on every one of an image page's ~14 render passes.
-  ctx.caching = !config.cachePath.empty();
-  if (ctx.caching) {
+  ctx.caching = config.pixels || (!config.cachePath.empty());
+  if (config.pixels) {
+    ctx.cache.beginExternal(config.pixels, ctx.dstWidth, ctx.dstHeight);
+  } else if (ctx.caching) {
     if (!ctx.cache.begin(config.cachePath, ctx.dstWidth, ctx.dstHeight, config.x, config.y, 1)) {
       LOG_ERR("PNG", "Failed to start cache stream, continuing without caching");
       ctx.caching = false;
@@ -528,12 +533,13 @@ bool PngToFramebufferConverter::decodeToFramebuffer(const std::string& imagePath
   }
 
   // Prefetch calls (picture-prefetch-on-page-turn) warm the pixel cache for an upcoming
-  // page without touching the live framebuffer -- skip init entirely in that case so it
-  // never reads current renderer/panel state that has nothing to do with this decode.
-  if (!config.cacheOnly) {
-    ctx.pixelWriter.init(renderer, config.useGrayscale, config.finalMonochrome, std::max(0, config.x),
-                         std::min(ctx.screenWidth, config.x + ctx.dstWidth), std::max(0, config.y),
-                         std::min(ctx.screenHeight, config.y + ctx.dstHeight));
+  // page, and pixel-buffer decodes (zoom/pan) fill their own buffer -- neither touches
+  // the live framebuffer -- skip init entirely in that case so it never reads current
+  // renderer/panel state that has nothing to do with either kind of decode.
+  if (!config.offscreen()) {
+    ctx.pixelWriter.init(renderer, config.offscreen(), config.useGrayscale, config.finalMonochrome,
+                         std::max(0, config.x), std::min(ctx.screenWidth, config.x + ctx.dstWidth),
+                         std::max(0, config.y), std::min(ctx.screenHeight, config.y + ctx.dstHeight));
   }
   ctx.lastYieldMs = millis();
   rc = png->decode(&ctx, 0);
@@ -562,8 +568,8 @@ bool PngToFramebufferConverter::decodeToFramebuffer(const std::string& imagePath
   // Mapped BW must have a complete cache: later planes must replay these exact
   // levels, never choose another quantizer based on changed heap admission.
   const bool cacheComplete = ctx.caching && ctx.cache.finalize();
-  if (ctx.toneMapper && !cacheComplete) {
-    LOG_ERR("PNG", "Mapped image cache failed; dropping incomplete image");
+  if ((ctx.toneMapper || config.cacheOnly) && !cacheComplete) {
+    LOG_ERR("PNG", "Image cache failed; dropping incomplete image");
     ctx.cache.abort();
     return false;
   }

@@ -15,7 +15,10 @@ constexpr int coverWidthForHeight(const int coverHeight) {
 }
 
 constexpr ThemeMetrics makeValues() {
-  ThemeMetrics v = LyraMetrics::values;
+  // LyraMetrics::rawDef (not ::values, now the post-scaleDeviceUiMetrics result) is the base
+  // here: this whole makeValues() result is itself wrapped in scaleDeviceUiMetrics() below,
+  // so starting from an already-scaled base would double-scale on Metalio.
+  ThemeMetrics v = LyraMetrics::rawDef;
   // Was 50. The header only needs room for a battery icon and percentage
   // text; other themes run their own header as short as 28 (LyraCarousel)
   // or 40 (Base). 36 stays comfortably inside that range while handing the
@@ -38,7 +41,8 @@ constexpr ThemeMetrics makeValues() {
   return v;
 }
 
-constexpr ThemeMetrics values = makeValues();
+constexpr ThemeMetrics rawDef = makeValues();
+constexpr ThemeMetrics values = scaleDeviceUiMetrics(rawDef);
 constexpr int homeCoverWidth = coverWidthForHeight(values.homeCoverHeight);
 constexpr int homeCoverImageWidth = homeCoverWidth;
 // Was 525, taller than coverRectForScreen's own frame (homeCoverHeight, 480)

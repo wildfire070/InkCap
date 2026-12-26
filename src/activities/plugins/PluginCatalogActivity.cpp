@@ -30,7 +30,7 @@
 
 #include "CrossPointSettings.h"
 #if CROSSPOINT_DESSEN_APPS
-#include "DessenAppActivity.h"
+#include "util/HomeApps.h"
 #endif
 #include "MappedInputManager.h"
 #include "SdCardFontSystem.h"
@@ -227,15 +227,12 @@ std::vector<PluginRef> discoverPlugins(const std::vector<PluginLocations::Entry>
     // version when the install manifest has none.
     if (e.hasManifest) readPluginMetadata(e.dir + "/manifest.json", ref);
     if (e.hasDevice) readPluginMetadata(ref.manifestPath, ref, true);
-#if CROSSPOINT_DESSEN_APPS
-    const std::string appPath = e.dir + "/app.bin";
-    if (Storage.exists(appPath.c_str())) ref.appPath = appPath;
-#endif
-    // Reserve the chevron for device-launchable catalogs and on-device apps,
-    // not README-only rows.
     bool launchable = ref.deviceKind == PluginLocations::DeviceKind::Catalog;
 #if CROSSPOINT_DESSEN_APPS
-    launchable = launchable || !ref.appPath.empty();
+    if (e.hasManifest && isInstalledDessenApp(e.dir + "/app.bin", false)) {
+      ref.appPath = e.dir + "/app.bin";
+      launchable = true;
+    }
 #endif
     if (launchable) {
       ref.pickerValue += ref.pickerValue.empty() ? ">" : " >";
@@ -1560,15 +1557,11 @@ void PluginCatalogActivity::activateIndex(const int index) {
     const int syntheticHubRows = showPluginHubInstallRow ? 1 : 0;
     const PluginRef& plugin = installedPlugins[index - syntheticHubRows];
 #if CROSSPOINT_DESSEN_APPS
-    // A plugin that ships an app binary runs it; this wins over its catalog.
-    if (!plugin.appPath.empty()) {
-      auto appActivity = makeUniqueNoThrow<DessenAppActivity>(renderer, mappedInput, plugin.appPath);
-      if (!appActivity) {
-        LOG_ERR("PCAT", "OOM: app activity");
-        return;
-      }
+    if (!plugin.appPath.empty() && isInstalledDessenApp(plugin.appPath, false)) {
       app.clearTapFlash();
-      startActivityForResult(std::move(appActivity), [](const ActivityResult&) {});
+      // The catalog intentionally runs in a reduced-memory network boot.
+      // Restore normal fonts and render stack before executing arbitrary guest code.
+      if (!silentRestartToDessenApp(plugin.appPath)) requestUpdate();
       return;
     }
 #endif

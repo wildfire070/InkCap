@@ -1,5 +1,8 @@
 #include "ActivityManager.h"
 
+#include <utility>
+
+#include "HapticFeedback.h"
 #include "activities/plugins/PluginCatalogActivity.h"
 
 #if CROSSINK_SCALABLE_FONTS
@@ -25,6 +28,11 @@
 #include <algorithm>
 
 #include "CrossPointSettings.h"
+#if CROSSPOINT_DESSEN_APPS
+#include "platform/PendingFirmwareBoot.h"
+#include "plugins/DessenAppActivity.h"
+#include "util/HomeApps.h"
+#endif
 #include "CrossPointState.h"
 #include "FilenameFontSystem.h"
 #include "GlobalActions.h"
@@ -230,6 +238,8 @@ bool applyConfiguredSwipeAction(Activity& activity, ActivityManager& activityMan
       activity.handleTwoFingerRotation(action == CrossPointSettings::TWO_FINGER_SWIPE_ROTATE_CW);
       return true;
     case CrossPointSettings::TWO_FINGER_SWIPE_SELECT_CHAPTER:
+    case CrossPointSettings::TWO_FINGER_SWIPE_SEARCH_BOOK:
+    case CrossPointSettings::TWO_FINGER_SWIPE_ZOOM_IMAGE:
     case CrossPointSettings::TWO_FINGER_SWIPE_NEXT_CHAPTER:
     case CrossPointSettings::TWO_FINGER_SWIPE_PREVIOUS_CHAPTER:
     case CrossPointSettings::TWO_FINGER_SWIPE_INCREASE_FONT_SIZE:
@@ -598,7 +608,13 @@ void ActivityManager::renderTaskLoop() {
 #if FREEINK_DEVICE_PICCO && CROSSINK_BATTERY_DIAG_LOG
       BatteryDiagnosticLog::beginDisplayFrame();
 #endif
+#if CROSSINK_HAS_NATIVE_GRAY16
+      const bool nativeGray = currentActivity->wantsNativeGrayFrame() && renderer.beginNativeGrayFrame();
+#endif
       currentActivity->render(std::move(lock));
+#if CROSSINK_HAS_NATIVE_GRAY16
+      if (nativeGray) renderer.endNativeGrayFrame();
+#endif
 #if FREEINK_DEVICE_PICCO && CROSSINK_BATTERY_DIAG_LOG
       BatteryDiagnosticLog::finishDisplayFrame();
 #endif
@@ -714,6 +730,7 @@ void ActivityManager::loop(const bool isolatedInput) {
                                   currentActivity->isReaderActivity()) &&
           currentActivity->name != "FrontlightPanel" && currentActivity->allowFrontlightPanelGesture() &&
           lightPanelGesture && openFrontlightPanel(*currentActivity, renderer, mappedInput)) {
+        haptic_feedback::touch();
         return;
       }
       // Note: do not hold a lock here, the loop() method must be responsible for acquire one if needed
@@ -748,6 +765,9 @@ void ActivityManager::processPendingActivities() {
         continue;
       }
 
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS && !defined(SIMULATOR)
+      gpio.discardBufferedTouch();
+#endif
       const bool closedFrontlightPanel = currentActivity->name == "FrontlightPanel";
       ActivityResult pendingResult = std::move(currentActivity->result);
       if (afterReturnActivity && currentActivity.get() == afterReturnOwner) {
@@ -790,9 +810,12 @@ void ActivityManager::processPendingActivities() {
           handler(pendingResult);
         }
 
-        // Continue an explicit Home/Reader unwind through each child using
-        // normal cancellation results. This lets every parent restore state.
-        if (pendingAction == PendingAction::None) continueHomeReaderUnwind();
+        // Close the next editor outside the render lock: its cancellation
+        // can reload fonts or finish applying saved settings.
+        if (pendingAction == PendingAction::None && pendingHomeReaderTarget) {
+          lock.unlock();
+          continueHomeReaderUnwind();
+        }
 
         // Queue an update to ensure the popped activity gets re-rendered. A
         // partial-screen overlay first restores the full-screen activity below
@@ -847,6 +870,20 @@ void ActivityManager::processPendingActivities() {
         if (currentActivity) cancelReaderPinch(*currentActivity);
         stackActivities.push_back(std::move(currentActivity));
       }
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+      // The long-press text selector takes ownership of the same contact, not
+      // just its starting word. Discarding it here reports an immediate lift.
+      if (pendingAction != PendingAction::Push || !pendingActivity->continuesTouchOnPush()) {
+#ifdef SIMULATOR
+        // Native touch injection has no SDK queue. Model cancelling the same
+        // held contact without suppressing the next, independent press.
+        int x, y;
+        if (mappedInput.isScreenTouchHeld(x, y)) mappedInput.suppressCurrentTouchContact();
+#else
+        gpio.discardBufferedTouch();
+#endif
+      }
+#endif
       pendingAction = PendingAction::None;
       currentActivity = std::move(pendingActivity);
       enteringActivity = true;
@@ -988,7 +1025,9 @@ bool ActivityManager::handleGlobalHomeGesture() {
     return true;
   }
 
-  return handleHomeButtonBackOrHome();
+  const bool accepted = handleHomeButtonBackOrHome();
+  if (accepted) haptic_feedback::touch();
+  return accepted;
 }
 
 bool ActivityManager::handleHomeButtonBackOrHome() {
@@ -1016,8 +1055,9 @@ bool ActivityManager::openReaderMenuFromShortcut() {
   return currentActivity && pendingAction == PendingAction::None && currentActivity->openReaderSettingsMenu();
 }
 
-bool ActivityManager::handleShortcutAction(const uint8_t action) {
-  return currentActivity && pendingAction == PendingAction::None && currentActivity->handleShortcutAction(action);
+bool ActivityManager::handleShortcutAction(const uint8_t action, const bool fromTouch) {
+  return currentActivity && pendingAction == PendingAction::None &&
+         currentActivity->handleShortcutAction(action, fromTouch);
 }
 
 bool ActivityManager::handleQuickLockUnlock(const QuickLockTrigger trigger) {
@@ -1078,8 +1118,14 @@ void ActivityManager::replaceActivity(std::unique_ptr<Activity>&& newActivity) {
   }
 }
 
-void ActivityManager::goToFileTransfer(std::string returnBookPath) {
-  replaceActivity(std::make_unique<CrossPointWebServerActivity>(renderer, mappedInput, std::move(returnBookPath)));
+bool ActivityManager::goToFileTransfer(std::string returnBookPath) {
+  auto activity = makeUniqueNoThrow<CrossPointWebServerActivity>(renderer, mappedInput, std::move(returnBookPath));
+  if (!activity) {
+    LOG_ERR("ACT", "OOM: file transfer");
+    return false;
+  }
+  replaceActivity(std::move(activity));
+  return true;
 }
 
 bool ActivityManager::goToNearbyBookSend(std::string path, const bool returnToReader) {
@@ -1169,7 +1215,7 @@ void ActivityManager::goToNearbyStatsSync() {
   replaceActivity(std::make_unique<NearbyStatsSyncActivity>(renderer, mappedInput));
 }
 
-void ActivityManager::goToSettings(const bool dismissOnUpSwipe, const bool openLanguageDownloads,
+bool ActivityManager::goToSettings(const bool dismissOnUpSwipe, const bool openLanguageDownloads,
                                    const bool touchscreenRecovery) {
   preferredHomeBookPath.clear();
   returningHomeThroughSettings = false;
@@ -1180,31 +1226,42 @@ void ActivityManager::goToSettings(const bool dismissOnUpSwipe, const bool openL
     preferredHomeBookPath = stackActivities.back()->getCurrentBookPath();
     returningHomeThroughSettings = true;
   }
-  auto settings = std::make_unique<SettingsActivity>(renderer, mappedInput, dismissOnUpSwipe);
+  auto settings = makeUniqueNoThrow<SettingsActivity>(renderer, mappedInput, dismissOnUpSwipe);
+  if (!settings) {
+    LOG_ERR("ACT", "OOM: Settings");
+    return false;
+  }
   if (openLanguageDownloads) settings->openLanguageDownloadsOnEnter();
   if (touchscreenRecovery) settings->enableTouchscreenRecovery();
   replaceActivity(std::move(settings));
+  return true;
 }
 
-void ActivityManager::goToFileBrowser(std::string path) {
-  replaceActivity(std::make_unique<FileBrowserActivity>(renderer, mappedInput, std::move(path)));
+bool ActivityManager::goToFileBrowser(std::string path) {
+  auto browser = makeUniqueNoThrow<FileBrowserActivity>(renderer, mappedInput, std::move(path));
+  if (!browser) {
+    LOG_ERR("ACT", "OOM: file browser");
+    return false;
+  }
+  replaceActivity(std::move(browser));
+  return true;
 }
 
-void ActivityManager::goToLibrary() {
+bool ActivityManager::goToLibrary() {
   auto library = makeUniqueNoThrow<LibraryActivity>(renderer, mappedInput);
   if (!library) {
     LOG_ERR("ACT", "Cannot allocate Library activity");
-    return;
+    return false;
   }
   replaceActivity(std::move(library));
+  return true;
 }
 
 bool ActivityManager::goToPlugins(const bool networkBootReady) {
 #ifndef SIMULATOR
   if (!networkBootReady) {
     // Hub installation and catalog parsing need the same clean heap as OPDS.
-    silentRestartToNetwork(NetworkBootTarget::PLUGINS);
-    return true;
+    return silentRestartToNetwork(NetworkBootTarget::PLUGINS);
   }
 #else
   (void)networkBootReady;
@@ -1218,21 +1275,23 @@ bool ActivityManager::goToPlugins(const bool networkBootReady) {
   return true;
 }
 
-void ActivityManager::goToBrowser() {
+bool ActivityManager::goToBrowser() {
   const auto& servers = OPDS_STORE.getServers();
   // Skip the server picker when there's only one server configured
-  if (servers.size() == 1) {
-    goToOpdsServer(0);
-  } else {
-    replaceActivity(std::make_unique<OpdsServerListActivity>(renderer, mappedInput, true));
+  if (servers.size() == 1) return goToOpdsServer(0);
+  auto activity = makeUniqueNoThrow<OpdsServerListActivity>(renderer, mappedInput, true);
+  if (!activity) {
+    LOG_ERR("ACT", "OOM: OPDS server list");
+    return false;
   }
+  replaceActivity(std::move(activity));
+  return true;
 }
 
 bool ActivityManager::goToOpdsServer(const uint32_t serverIndex, const bool networkBootReady) {
 #ifndef SIMULATOR
   if (!networkBootReady) {
-    silentRestartToNetwork(NetworkBootTarget::OPDS, serverIndex);
-    return true;
+    return silentRestartToNetwork(NetworkBootTarget::OPDS, serverIndex);
   }
 #else
   // The desktop build has no fragmented WiFi heap to clear; keep the preview in-process.
@@ -1258,15 +1317,18 @@ bool ActivityManager::goToOpdsServer(const uint32_t serverIndex, const bool netw
   return true;
 }
 
-void ActivityManager::goToReader(std::string path, const bool suppressBackRelease, const bool allowFastInitialRefresh,
+bool ActivityManager::goToReader(std::string path, const bool suppressBackRelease, const bool allowFastInitialRefresh,
                                  const bool cleanImageBaseOnEntry, const ReaderOpeningNotice notice,
                                  const bool fromBookSelection) {
   // OPDS credentials are unrelated to local reading and may contain several
   // heap-backed strings. Home reloads them lazily when it becomes active.
   OPDS_STORE.release();
-  replaceActivity(std::make_unique<ReaderActivity>(renderer, mappedInput, std::move(path), suppressBackRelease,
-                                                   allowFastInitialRefresh, cleanImageBaseOnEntry, notice,
-                                                   fromBookSelection));
+  auto reader =
+      makeUniqueNoThrow<ReaderActivity>(renderer, mappedInput, std::move(path), suppressBackRelease,
+                                        allowFastInitialRefresh, cleanImageBaseOnEntry, notice, fromBookSelection);
+  if (!reader) return false;
+  replaceActivity(std::move(reader));
+  return true;
 }
 
 void ActivityManager::goToSelectedBook(std::string path) {
@@ -1408,32 +1470,20 @@ void ActivityManager::goHome(HomeMenuItem initialMenuItem, const HalDisplay::Ref
   }
   // EEGO A4: after a gray reader page, a fast refresh leaves it ghosting in
   // Home's dithered areas.
-  const HalDisplay::RefreshMode refreshMode =
+  auto refreshMode =
       (BoardConfig::isEegoA4() && isReaderActivity()) ? HalDisplay::FULL_REFRESH : initialRefreshMode;
 #if CROSSPOINT_DESSEN_APPS
-  // Ported from crosspoint-reader's "feat: Adds dessen runtime for custom home
-  // launchers" (#4559, a7821a29). Re-validates the saved path against the
-  // plugin's current install (not just that the file still exists), so an
-  // uninstalled or renamed plugin folder can't leave a dangling reference that
-  // gets blindly trusted.
-  if (!forceDefaultHome && SETTINGS.pluginsEnabled && SETTINGS.customHomeApp[0] != '\0') {
-    std::string path = SETTINGS.customHomeApp;
-    const size_t fileSlash = path.find_last_of('/');
-    if (fileSlash != std::string::npos && fileSlash > 0 &&
-        path.compare(fileSlash, std::string::npos, "/app.bin") == 0) {
-      const std::string dir = path.substr(0, fileSlash);
-      const std::string name = dir.substr(dir.find_last_of('/') + 1);
-      if (!name.empty() && name.front() != '.' && PluginLocations::findPluginDir(name.c_str()) == dir &&
-          Storage.exists((dir + "/manifest.json").c_str()) && Storage.exists(path.c_str())) {
-        if (auto launcher =
-                makeUniqueNoThrow<DessenAppActivity>(renderer, mappedInput, std::move(path), /*homeLauncher=*/true)) {
-          replaceActivity(std::move(launcher));
-          return;
-        }
-        LOG_ERR("DSN", "OOM: home launcher");
-      }
+  const bool recoveringFromCrash = std::exchange(skipCustomHomeAfterCrash, false);
+  if (!forceDefaultHome && !recoveringFromCrash && !pending_firmware_boot::pending() && SETTINGS.pluginsEnabled &&
+      SETTINGS.customHomeApp[0] && isInstalledDessenApp(SETTINGS.customHomeApp, true)) {
+    if (auto launcher = makeUniqueNoThrow<DessenAppActivity>(renderer, mappedInput, SETTINGS.customHomeApp, true)) {
+      replaceActivity(std::move(launcher));
+      return;
     }
+    LOG_ERR("DSN", "OOM: home launcher");
   }
+#else
+  (void)forceDefaultHome;
 #endif
   // Bookshelf replaces Home with its own Activity (not a BaseTheme subclass,
   // see UITheme::setTheme()) the same way the dessen Home Launcher above
@@ -1447,14 +1497,25 @@ void ActivityManager::goHome(HomeMenuItem initialMenuItem, const HalDisplay::Ref
     }
     LOG_ERR("ACT", "OOM: bookshelf home");
   }
-  replaceActivity(std::make_unique<HomeActivity>(renderer, mappedInput, initialMenuItem, refreshMode,
-                                                 std::move(initialBookPath)));
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+  // A full refresh clears the reader's grayscale overlay when leaving a book.
+  bool fromBook = currentActivity && currentActivity->isReaderActivity();
+  for (const auto& activity : stackActivities) fromBook = fromBook || activity->isReaderActivity();
+  if (fromBook) refreshMode = HalDisplay::FULL_REFRESH;
+#endif
+  replaceActivity(
+      std::make_unique<HomeActivity>(renderer, mappedInput, initialMenuItem, refreshMode, std::move(initialBookPath)));
 }
 void ActivityManager::goToAo3Library(const size_t initialIndex) {
   replaceActivity(std::make_unique<Ao3LibraryActivity>(renderer, mappedInput, initialIndex));
 }
 
-void ActivityManager::goToCrashReport() { replaceActivity(std::make_unique<CrashActivity>(renderer, mappedInput)); }
+void ActivityManager::goToCrashReport() {
+#if CROSSPOINT_DESSEN_APPS
+  skipCustomHomeAfterCrash = true;
+#endif
+  replaceActivity(std::make_unique<CrashActivity>(renderer, mappedInput));
+}
 
 void ActivityManager::pushActivity(std::unique_ptr<Activity>&& activity) {
   if (pendingActivity) {
@@ -1491,6 +1552,25 @@ bool ActivityManager::requiresExclusiveStorageLoop() const {
 }
 
 bool ActivityManager::blocksGlobalInput() const { return currentActivity && currentActivity->blocksGlobalInput(); }
+
+SideShortcutRouting::Context ActivityManager::sideShortcutContext(const bool enabled) const {
+  // The physical Select takes precedence on Home and in menus, even when
+  // a reader is underneath on the stack or the input is in a text field.
+  const bool bookPage = currentActivity && currentActivity->isBookReaderActivity() &&
+                        !currentActivity->isHomeActivity() && pendingAction == PendingAction::None &&
+                        !currentActivity->usesMenuButtonOrientation() && !currentActivity->blocksGlobalInput() &&
+                        !currentActivity->allowPowerAsConfirmInReaderMode();
+  const uint8_t action = bookPage ? SETTINGS.sideShortcutPressAction : CrossPointSettings::SIDE_SHORTCUT_SELECT;
+  return {currentActivity.get(),
+          action,
+          bookPage,
+          action != CrossPointSettings::SIDE_SHORTCUT_SELECT,
+          enabled && pendingAction == PendingAction::None,
+          bookPage ? SETTINGS.sideShortcutLongPressAction : static_cast<uint8_t>(CrossPointSettings::IGNORE),
+          bookPage && SETTINGS.sideShortcutLongPressAction != CrossPointSettings::IGNORE,
+          SETTINGS.sideShortcutDoubleTapAction,
+          bookPage && SETTINGS.sideShortcutDoubleTapAction != CrossPointSettings::IGNORE};
+}
 
 bool ActivityManager::isHomeActivity() const { return currentActivity && currentActivity->name == "Home"; }
 
@@ -1578,10 +1658,7 @@ bool ActivityManager::handleHomeReaderShortcut() {
   }
 
   pendingHomeReaderTarget = reader->get();
-  ActivityResult result;
-  result.isCancelled = true;
-  currentActivity->setResult(std::move(result));
-  popActivity();
+  currentActivity->cancelForHomeReader();
   return true;
 }
 
@@ -1604,10 +1681,7 @@ bool ActivityManager::continueHomeReaderUnwind() {
     return false;
   }
 
-  ActivityResult result;
-  result.isCancelled = true;
-  currentActivity->setResult(std::move(result));
-  popActivity();
+  currentActivity->cancelForHomeReader();
   return true;
 }
 
