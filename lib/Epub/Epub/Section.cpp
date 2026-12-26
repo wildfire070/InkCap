@@ -229,8 +229,10 @@ class CancellableSectionHtmlOutput final : public Print {
 void prepareSectionZipInflate(GfxRenderer& renderer, const int fontId) {
   const auto required = InflateStream::requiredInternalStorageSize(true);
   if (ESP.getMaxAllocHeap() >= required || !renderer.isSdCardFont(fontId)) return;
+#if CROSSINK_INDIC_SHAPING
   ComplexShaper::releaseCache();
   if (ESP.getMaxAllocHeap() >= required) return;
+#endif
   renderer.releaseSdCardFontBitmapsForLowMemory(fontId);
   if (ESP.getMaxAllocHeap() < required) renderer.releaseSdCardFontForLowMemory(fontId);
 }
