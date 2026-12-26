@@ -1438,29 +1438,6 @@ BookReaderSettingsData loadBookReaderSettingsFile(const std::string& cachePath,
   }
   data.readerSettings.indexingMethod = CrossPointSettings::normalizeIndexingMethod(data.readerSettings.indexingMethod);
   return data;
-    std::strncpy(data.dictionarySdFontFamilyName, SETTINGS.dictionarySdFontFamilyName,
-                 sizeof(data.dictionarySdFontFamilyName) - 1);
-    data.dictionarySdFontFamilyName[sizeof(data.dictionarySdFontFamilyName) - 1] = '\0';
-    data.dictionaryFontPointSize = SETTINGS.dictionaryFontPointSize;
-    return data;
-  }
-
-  FsFile file;
-  if (!Storage.openFileForRead("ERS", path, file)) {
-    BookReaderSettingsData data;
-    data.readerSettings = defaults;
-    std::strncpy(data.dictionarySdFontFamilyName, SETTINGS.dictionarySdFontFamilyName,
-                 sizeof(data.dictionarySdFontFamilyName) - 1);
-    data.dictionarySdFontFamilyName[sizeof(data.dictionarySdFontFamilyName) - 1] = '\0';
-    data.dictionaryFontPointSize = SETTINGS.dictionaryFontPointSize;
-    if (status && !Storage.exists(path.c_str())) {
-      *status = EpubReaderActivity::BookSettingsReadStatus::Missing;
-    }
-    return data;
-  }
-
-  return ReaderSettingsIO::parseBookReaderSettingsFile(file, defaults, SETTINGS.dictionarySdFontFamilyName,
-                                                       SETTINGS.dictionaryFontPointSize, status);
 }
 
 bool saveBookReaderSettingsFile(const std::string& cachePath, const BookReaderSettingsData& data) {
