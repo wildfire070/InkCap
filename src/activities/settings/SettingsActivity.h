@@ -75,9 +75,6 @@ enum class SettingAction {
   ManageHyphenation,
   FilenameFallbackFont,
   KeyboardLayouts,
-#if CROSSPOINT_DESSEN_APPS
-  HomeApp,
-#endif
   DownloadFonts,
   TtfRendering,
   ClockSync,

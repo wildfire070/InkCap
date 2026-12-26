@@ -1834,33 +1834,6 @@ void SettingsActivity::toggleCurrentSetting() {
         requestUpdate();
         return;
       }
-#if CROSSPOINT_DESSEN_APPS
-      case SettingAction::HomeApp: {
-        auto apps = scanHomeApps();
-        std::vector<std::string> options;
-        options.reserve(apps.size() + 1);
-        options.emplace_back(tr(STR_DEFAULT_VALUE));
-        int current = 0;
-        for (size_t i = 0; i < apps.size(); ++i) {
-          options.push_back(apps[i].title);
-          if (apps[i].appPath == SETTINGS.customHomeApp) current = static_cast<int>(i) + 1;
-        }
-        optionPopup.show(StrId::STR_HOME_LAUNCHER, options, current, [this, apps = std::move(apps)](int index) {
-          if (index < 0 || index > static_cast<int>(apps.size())) return;
-          if (index == 0)
-            SETTINGS.customHomeApp[0] = '\0';
-          else {
-            const auto& path = apps[index - 1].appPath;
-            if (path.size() >= sizeof(SETTINGS.customHomeApp) || !isInstalledDessenApp(path, true)) return;
-            memcpy(SETTINGS.customHomeApp, path.c_str(), path.size() + 1);
-          }
-          SETTINGS.saveToFile();
-          rebuildSettingsLists();
-        });
-        requestUpdate();
-        return;
-      }
-#endif
       case SettingAction::Plugins: {
         static constexpr StrId OPTIONS[] = {StrId::STR_ENABLED, StrId::STR_DISABLED, StrId::STR_CANCEL};
         optionPopup.show(StrId::STR_PLUGINS, OPTIONS, 3, SETTINGS.pluginsEnabled ? 0 : 1, [this](const int idx) {
@@ -2155,15 +2128,6 @@ void SettingsActivity::openIdleTimeThresholdPicker() {
 }
 
 std::string SettingsActivity::settingValueText(const SettingInfo& setting) {
-#if CROSSPOINT_DESSEN_APPS
-  if (setting.action == SettingAction::HomeApp) {
-    std::string path = SETTINGS.customHomeApp;
-    const size_t end = path.find_last_of('/');
-    if (end == std::string::npos || end == 0) return tr(STR_DEFAULT_VALUE);
-    const size_t start = path.find_last_of('/', end - 1);
-    return start == std::string::npos ? tr(STR_DEFAULT_VALUE) : path.substr(start + 1, end - start - 1);
-  }
-#endif
   if (isPageGestureSettingDisabled(setting)) return tr(STR_DISABLED);
   if (setting.action == SettingAction::PrepareBooksCharging) {
     const auto& folder = APP_STATE.chargePreparationFolder;
