@@ -87,8 +87,8 @@ void Lyra3CoversTheme::drawRecentBookCover(GfxRenderer& renderer, Rect rect, con
 
         // BookFusion-linked books: bottom-left badge, same positioning as
         // LyraTheme's single-cover version. See drawBookFusionBadgeIfLinked.
-        drawBookFusionBadgeIfLinked(renderer, recentBooks[i].path, tileX + hPaddingInSelection,
-                                    tileY + hPaddingInSelection, Lyra3CoversMetrics::values.homeCoverHeight);
+        drawBookFusionBadgeIfLinked(renderer, recentBooks[i].path, tileX + coverPadding, tileY + coverPadding,
+                                    Lyra3CoversMetrics::values.homeCoverHeight);
       }
 
       coverBufferStored = storeCoverBuffer();
