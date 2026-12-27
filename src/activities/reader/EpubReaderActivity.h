@@ -33,6 +33,9 @@
 #include "BookmarkStore.h"
 #include "DailyReadingStats.h"
 #include "DeferredGrayscale.h"
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS && !defined(SIMULATOR)
+#include "TextPageHistory.h"
+#endif
 #include "EndOfBookOptions.h"
 #include "EpubLinkReturnState.h"
 #include "EpubReaderMenuModel.h"
@@ -68,6 +71,14 @@ struct SleepSyncBook;
 
 struct EpubReflowCheckpoint;
 
+#if (FREEINK_DEVICE_X4PRO || FREEINK_DEVICE_X4CLASSIC || FREEINK_DEVICE_EEGO_A4 || \
+     FREEINK_DEVICE_METALIO_EINK4_PLUS) &&                                         \
+    !defined(SIMULATOR)
+#define CROSSINK_EPUB_PRERENDER 1
+#else
+#define CROSSINK_EPUB_PRERENDER 0
+#endif
+
 class EpubReaderActivity final : public Activity {
   SleepSyncBook* sleepSyncBook = nullptr;
   PluginReaderEvents pluginEvents;
@@ -98,7 +109,7 @@ class EpubReaderActivity final : public Activity {
 
  private:
   ReaderUtils::DeferredGrayscalePlanes deferredGrayscalePlanes;
-#if (FREEINK_DEVICE_X4PRO || FREEINK_DEVICE_X4CLASSIC || FREEINK_DEVICE_EEGO_A4) && !defined(SIMULATOR)
+#if CROSSINK_EPUB_PRERENDER
   struct PrerenderKey {
     int spine, page, pageCount, fontId, top, left;
     uint32_t layout;
@@ -112,6 +123,11 @@ class EpubReaderActivity final : public Activity {
   std::optional<PrerenderKey> preparedTextPage;
   std::unique_ptr<Page> preparedPageData;
   int8_t prerenderTurnDirection = 0;
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+  std::optional<PrerenderKey> idlePrerender;
+  bool idlePrerenderFontsReady = false;
+  ReaderUtils::TextPageHistory<PrerenderKey> textHistory;
+#endif
 #endif
   // The on-disk settings record also carries the dictionary family. Keeping it
   // out of the long-lived reader object matters on the C3: this activity is
@@ -585,6 +601,7 @@ class EpubReaderActivity final : public Activity {
     ContinueIndexing,
     PrepareNextChapter,
     PrepareHomeCover,
+    PrerenderText,
     RefreshCount,
     Relayout
   };

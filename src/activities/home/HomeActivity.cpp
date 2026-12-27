@@ -53,6 +53,7 @@
 #include "companion/CompanionRenderer.h"
 #include "companion/CompanionState.h"
 #include "companion/CompanionTracker.h"
+#include "components/TouchRegistry.h"
 #include "components/UITheme.h"
 #include "components/themes/dashboard/DashboardTheme.h"
 #include "components/themes/lyra/LyraCarouselTheme.h"
@@ -1065,7 +1066,9 @@ void HomeActivity::onEnter() {
   if (isCarouselTheme) {
     loadAllBookStats();
   }
-  updateHighlightedBookContext(false);
+  // Dashboard needs the saved chapter on its first frame. Other themes
+  // can keep skipping the title lookup on entry.
+  updateHighlightedBookContext(isDashboardTheme());
 
   if (coverGridUi) {
     const int base = static_cast<int>(recentBooks.size());
@@ -2195,7 +2198,7 @@ void HomeActivity::loop() {
 
       int touchedMenuIndex = -1;
       if (mappedInput.wasItemTouchedDown(touchedMenuIndex) && touchedMenuIndex >= 0 && touchedMenuIndex < menuCount) {
-        if (minimalMenuIndex != touchedMenuIndex) {
+        if (!CROSSINK_APP_METALIO_TOUCH_ROUTING && minimalMenuIndex != touchedMenuIndex) {
           minimalMenuIndex = touchedMenuIndex;
           requestUpdate();
         }
@@ -2328,7 +2331,7 @@ void HomeActivity::loop() {
 
     int touchedHomeNav = -1;
     if (mappedInput.wasItemTouchedDown(touchedHomeNav) && touchedHomeNav >= 0 && touchedHomeNav < homeNavCount) {
-      if (minimalHomeNavIndex != touchedHomeNav) {
+      if (!CROSSINK_APP_METALIO_TOUCH_ROUTING && minimalHomeNavIndex != touchedHomeNav) {
         minimalHomeNavIndex = touchedHomeNav;
         requestUpdate();
       }
@@ -2336,7 +2339,7 @@ void HomeActivity::loop() {
     }
     int touchedBookIndex = -1;
     if (mappedInput.wasCoverTouchedDown(touchedBookIndex) && touchedBookIndex >= 0 && !recentBooks.empty()) {
-      if (minimalHomeNavIndex != 3) {
+      if (!CROSSINK_APP_METALIO_TOUCH_ROUTING && minimalHomeNavIndex != 3) {
         minimalHomeNavIndex = 3;
         requestUpdate();
       }
@@ -2517,8 +2520,10 @@ void HomeActivity::loop() {
       int touchedMenuIndex = -1;
       if (!activate && mappedInput.wasItemTouchedDown(touchedMenuIndex)) {
         if (touchedMenuIndex < 0 || touchedMenuIndex >= menuItemCount) return false;
-        carouselMenuTouchDownIndex = touchedMenuIndex;
-        requestUpdate();
+        if (!CROSSINK_APP_METALIO_TOUCH_ROUTING) {
+          carouselMenuTouchDownIndex = touchedMenuIndex;
+          requestUpdate();
+        }
         return true;
       }
       if (activate && mappedInput.wasItemTapped(touchedMenuIndex)) {
@@ -2670,6 +2675,7 @@ void HomeActivity::loop() {
       int touchedBookIndex = -1;
       if (activate ? mappedInput.wasCoverTapped(touchedBookIndex) : mappedInput.wasCoverTouchedDown(touchedBookIndex)) {
         if (touchedBookIndex < 0 || touchedBookIndex >= visibleBookCount) return false;
+        if (!activate && CROSSINK_APP_METALIO_TOUCH_ROUTING) return true;
         const int previousSelectorIndex = selectorIndex;
         selectorIndex = metrics.homeContinueReadingInMenu ? 0 : touchedBookIndex;
         if (activate) {
@@ -2683,6 +2689,7 @@ void HomeActivity::loop() {
       int touchedMenuIndex = -1;
       if (activate ? mappedInput.wasItemTapped(touchedMenuIndex) : mappedInput.wasItemTouchedDown(touchedMenuIndex)) {
         if (touchedMenuIndex < 0 || touchedMenuIndex >= static_cast<int>(menuItems.size())) return false;
+        if (!activate && CROSSINK_APP_METALIO_TOUCH_ROUTING) return true;
         const int previousSelectorIndex = selectorIndex;
         selectorIndex = getHomeMenuSelectionOffset(recentBooks) + touchedMenuIndex;
         if (activate) {
@@ -2822,6 +2829,12 @@ void HomeActivity::render(RenderLock&&) {
   const int homeTop = metrics.homeTopPadding + UITheme::getHeaderRect(renderer, 0).y - metrics.topPadding;
   const auto displayHomeBuffer = [this] {
     renderer.displayBuffer(initialRefreshMode);
+#if CROSSINK_APP_METALIO_TOUCH_ROUTING
+    // The Home frame is on the panel. Publish its targets before thumbnail
+    // generation and offscreen artwork-cache rendering, not after all that
+    // extra work. Never expose Home targets while the old screen remains.
+    TouchRegistry::getInstance().publish();
+#endif
     initialRefreshMode = HalDisplay::FAST_REFRESH;
   };
 

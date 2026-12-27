@@ -1033,22 +1033,13 @@ int ParsedText::resolveFirstLineIndent(const bool isFirstLine, const int pageWid
   if (!isFirstLine || isContinuation_ || !naturalAlign) {
     return 0;
   }
-  if (blockStyle.textIndentDefined) {
-    // A span-driven indent (poem stanza pattern, see BlockStyle::textIndentYields) draws the
-    // shape of the content itself, not first-line paragraph typography: unlike a CSS text-indent,
-    // it applies regardless of "extra paragraph spacing", which otherwise suppresses a positive
-    // first-line indent once blank-line paragraph separation makes it typographically redundant.
-    if (blockStyle.textIndentYields || blockStyle.textIndent < 0 || !extraParagraphSpacing ||
-        forceParagraphIndents) {
-      uint16_t id, width, height;
-      if (blockStyle.textIndent > 0 && !words.empty() &&
-          parseInlineImageToken(words.front().c_str(), id, width, height) && width + blockStyle.textIndent > pageWidth)
-        return 0;
-      return blockStyle.textIndent;
-    }
+  // A large word-spacing setting can make five spaces wider than a narrow column.
+  if (!blockStyle.textIndentDefined || blockStyle.textIndent >= pageWidth) return 0;
+  uint16_t id, width, height;
+  if (blockStyle.textIndent > 0 && !words.empty() && parseInlineImageToken(words.front().c_str(), id, width, height) &&
+      width + blockStyle.textIndent > pageWidth)
     return 0;
-  }
-  return 0;
+  return blockStyle.textIndent;
 }
 
 int ParsedText::yieldIndentToFit(const int baseIndent, const int pageWidth, const int naturalWidth) const {

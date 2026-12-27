@@ -76,6 +76,7 @@ struct LibraryActivity {
   void loadGridPageCovers();
 };
 // Percentage reads must not create an SD cache as a side effect.
+float loadCachedEpubPercentFromCachePath(const std::string&) { return -1.0f; }
 int percentWrites = 0;
 void saveCachedEpubPercentToCachePath(const std::string&, float) { ++percentWrites; }
 // Only reached when confirmedFinal's progressPercent>=99.5f branch is live, which this
@@ -89,6 +90,7 @@ struct Epub {
   Epub(const std::string&, const char*) {}
   bool loadCachedProgressMetadata() const { return true; }
   std::string getCachePath() const { return "/cache"; }
+  int getSpineItemsCount() const { return 4; }
   float calculateProgress(int, float page) const { return page / 4; }
   int getSpineItemsCount() const { return 4; }
 };

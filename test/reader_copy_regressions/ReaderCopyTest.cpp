@@ -243,6 +243,7 @@ int main() {
   Epub book;
   book.spine = {{"a/chapter.xhtml"}, {"b/chapter.xhtml"}, {"other.xhtml"}};
   assert(book.resolveHrefToSpineIndex("b/chapter.xhtml#note", -1) == 1);
+  assert(book.resolveHrefToSpineIndex("chapter.xhtml", 1) == 1);
   assert(book.resolveHrefToSpineIndex("a/chapter.xhtml", -1) == 0);
   assert(book.resolveHrefToSpineIndex("c/chapter.xhtml", -1) == 0);
   assert(book.resolveHrefToSpineIndex("other.xhtml", -1) == 2);

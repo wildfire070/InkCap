@@ -211,6 +211,8 @@ void HalPowerManager::startDeepSleep(HalGPIO& gpio) const {
 
 #if FREEINK_DEVICE_METALIO_EINK4_PLUS
   Frontlight.setOn(false);
+  // Stop the USB and touch readers before cutting the shared I2C rails.
+  if (!gpio.prepareForDeepSleep()) LOG_ERR("PWR", "Touch sleep preparation failed");
   freeink::metalioplus::powerOff();
   // Returning means the external power switch did not respond.
   freeink::metalioplus::powerOff();
@@ -387,14 +389,45 @@ uint16_t HalPowerManager::getBatteryPercentage() const {
       }
     } else {
       // Smooth once per poll, independent of how many times the UI measures or draws it.
-      const uint16_t percent = battery.readPercentage();
-      if (!_batteryPollStarted) {
-        _batteryCachedPercent = 10 * percent;
+      // Charging raises terminal voltage; don't average samples across a known
+      // change in power state. The X4 has a USB-detect pin rather than charge STAT.
+      // Read the charge/voltage together if STAT is available; otherwise only use
+      // a dedicated USB-detect pin, never an unsupported charging=false result.
+      bool powerStateKnown = false;
+      bool powerState = false;
+      uint16_t percent = 0;
+      bool percentKnown = true;
+      if (BoardConfig::ACTIVE.batteryAdc >= 0 && BoardConfig::ACTIVE.batteryChargeStatus >= 0) {
+        const auto status = battery.readStatus();
+        if (!status.percentageKnown) {
+          percentKnown = false;
+        } else {
+          percent = status.percentage;
+          powerStateKnown = status.chargingKnown;
+          powerState = status.charging;
+        }
       } else {
-        _batteryCachedPercent = (_batteryCachedPercent * 9 + percent * 10) / 10;
+        percent = battery.readPercentage();
+        if (BoardConfig::ACTIVE.batteryAdc >= 0 && BoardConfig::ACTIVE.usbDetect >= 0) {
+          powerState = battery.isExternalPowerPresent(&powerStateKnown);
+        }
       }
-      _batteryPollStarted = true;
-      result = _batteryCachedPercent / 10;
+      if (!percentKnown) {
+        result = _batteryCachedPercent / 10;
+      } else {
+        const bool powerStateChanged = powerStateKnown && _adcPowerStateKnown && powerState != _adcPowerState;
+        if (powerStateKnown) {
+          _adcPowerState = powerState;
+          _adcPowerStateKnown = true;
+        }
+        if (!_batteryPollStarted || powerStateChanged) {
+          _batteryCachedPercent = 10 * percent;
+        } else {
+          _batteryCachedPercent = (_batteryCachedPercent * 9 + percent * 10) / 10;
+        }
+        _batteryPollStarted = true;
+        result = _batteryCachedPercent / 10;
+      }
     }
   }
 

@@ -203,6 +203,22 @@ class MappedInputManager {
   bool isListItemTouchLongPressed(int& index, int itemCount, int selectedIndex, int listTop, int listHeight,
                                   bool hasSubtitle, unsigned long thresholdMs) const;
   void suppressNextTouchTap() { suppressTouchTap = true; }
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS || defined(SIMULATOR_DEVICE_METALIO_EINK4_PLUS)
+  // The SDK's generation break discards old edges. Retire the corresponding
+  // app-level tap latch too, or a new Home tap can inherit it.
+  void discardBufferedTouch() {
+#ifdef SIMULATOR
+    // Native injection has no SDK queue. Keep the held-contact guard until
+    // lift, but release any stale latch from an already finished gesture.
+    suppressSimulatedTouchContact = suppressTouchTap = simulatorTouch.pressed;
+#else
+    gpio.suppressTouchContact();  // Also suppress the held contact in polling fallback.
+    gpio.discardBufferedTouch();
+    suppressTouchTap = false;
+#endif
+    touchHeldOverrideValid = false;
+  }
+#endif
   SwipeDir wasSwipe() const;
   bool wasSwipeWithPoints(SwipeDir& direction, int& startX, int& startY, int& endX, int& endY) const;
   bool wasLeftEdgeGesture() const;
