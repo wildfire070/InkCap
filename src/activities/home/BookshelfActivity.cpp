@@ -5,6 +5,7 @@
 #include <GfxRenderer.h>
 #include <I18n.h>
 #include <LibraryBuilder.h>
+#include <MemoryBudget.h>
 
 #include <algorithm>
 
@@ -29,10 +30,19 @@ constexpr fui::ActionId ACTION_FEATURED = 3;
 constexpr int16_t TAB_BAR_HEIGHT = 44;
 constexpr int16_t FEATURED_HEIGHT = 140;
 constexpr int16_t PREVIEW_HEIGHT = 96;
-// Values on top of real shelf indices in the tab bar, for the two trailing
-// navigation tabs (Files, Settings) that ride the same TabBarProps row.
+// Values on top of the two real tab values (HomeTab::Recent=0, HomeTab::Home=1)
+// in the tab bar, for the two trailing navigation tabs (Files, Settings) that
+// ride the same TabBarProps row.
 constexpr int TAB_VALUE_FILES_OFFSET = 1000;
 constexpr int TAB_VALUE_SETTINGS_OFFSET = 1001;
+
+// Conservative next to upstream's own 2000-book PSRAM-backed cap
+// (BookshelfHomeUi::MAX_BOOKS): this list lives in plain heap as
+// std::string-holding RecentBook entries, not a packed PSRAM array, and must
+// stay safe on non-PSRAM X3/X4 boards too, so a deliberately smaller bound.
+constexpr size_t MAX_HOME_BOOKS = 500;
+constexpr uint32_t HOME_WALK_MIN_FREE_HEAP = 24576;
+constexpr uint32_t HOME_WALK_MIN_MAX_ALLOC_HEAP = 16384;
 
 bool bookIsPinned(const std::string& path) {
   const auto& books = RECENT_BOOKS.getBooks();
@@ -61,9 +71,8 @@ void BookshelfActivity::onEnter() {
     app.setScreen(&BookshelfActivity::listScreen, this);
   }
   indexReady = false;
-  rebuildShelves();
-  currentShelf = 0;
-  rebuildShelfRows();
+  currentTab = HomeTab::Recent;
+  rebuildRows();
   requestUpdate();
 }
 
@@ -76,102 +85,76 @@ bool BookshelfActivity::ensureIndexReady() {
   if (indexReady) return true;
   // Phase 1 deliberately does not re-run Library's own scan/progress/cancel
   // flow here -- open the index read-only and, if it is missing or stale,
-  // fall back to the Recent shelf only (rebuildShelves() already added it).
-  // Opening Library once builds/refreshes the index the normal way.
+  // fall back to the Recent tab only. Opening Library once builds/refreshes
+  // the index the normal way.
   indexReady = index.open(library::libraryIndexPath());
   return indexReady;
 }
 
-void BookshelfActivity::rebuildShelves() {
-  shelves.clear();
-  Shelf recent;
-  recent.isRecent = true;
-  recent.bookCount = static_cast<uint16_t>(RECENT_BOOKS.getBooks().size());
-  shelves.push_back(std::move(recent));
-
-  if (!ensureIndexReady()) return;
-  const uint16_t total = index.bookCount();
-  if (total == 0) return;
-
-  folderOffsets = makeUniqueNoThrow<uint32_t[]>(library::LibraryIndexFile::FOLDER_CHECKPOINT_COUNT);
-  if (!folderOffsets || !index.buildFolderCheckpoints(folderOffsets.get(), folderStride)) {
-    LOG_ERR("BOOKSHELF", "Cannot prepare folder lookup; showing Recent only");
-    folderOffsets.reset();
-    return;
-  }
-
-  for (uint16_t row = 0; row < total; ++row) {
-    if ((row & 31) == 31) delay(1);
-    const uint16_t ordinal = index.ordinalForRow(library::SortOrder::TitleAsc, row);
-    library::ClixRecord record{};
-    if (ordinal == UINT16_MAX || !index.readRecord(ordinal, record)) continue;
-    if (!index.readPath(record, pathScratch, folderOffsets.get(), folderStride)) continue;
-    if (pathScratch.size() < 2 || pathScratch[0] != '/') continue;
-    const size_t secondSlash = pathScratch.find('/', 1);
-    if (secondSlash == std::string::npos) continue;  // book sits at the card root: no shelf for it yet
-    const std::string folder = pathScratch.substr(1, secondSlash - 1);
-    if (folder.empty() || folder.front() == '.') continue;
-    const auto it = std::find_if(shelves.begin() + 1, shelves.end(),
-                                 [&folder](const Shelf& s) { return s.name == folder; });
-    if (it == shelves.end()) {
-      shelves.push_back({folder, false, 1});
-    } else {
-      ++it->bookCount;
-    }
-  }
-  std::sort(shelves.begin() + 1, shelves.end(), [](const Shelf& a, const Shelf& b) { return a.name < b.name; });
-}
-
-void BookshelfActivity::rebuildShelfRows() {
+void BookshelfActivity::rebuildRows() {
   spineBooks.clear();
   featured.clear();
   previewRow = -1;
-  if (currentShelf >= 0 && currentShelf < static_cast<int>(shelves.size())) {
-    const Shelf& shelf = shelves[currentShelf];
 
-    const auto classify = [this](RecentBook&& book) {
-      if (isCurrentlyReading(book.path) || book.pinned) {
-        if (featured.size() < 4) featured.push_back(std::move(book));
-        return;
-      }
-      spineBooks.push_back(std::move(book));
-    };
+  const auto classify = [this](RecentBook&& book, std::string&& folder) {
+    if (isCurrentlyReading(book.path) || book.pinned) {
+      if (featured.size() < 4) featured.push_back(std::move(book));
+      return;
+    }
+    spineBooks.push_back({std::move(book), std::move(folder)});
+  };
 
-    if (shelf.isRecent) {
-      for (const auto& recent : RECENT_BOOKS.getBooks()) classify(RecentBook(recent));
-      std::sort(spineBooks.begin(), spineBooks.end(),
-               [](const RecentBook& a, const RecentBook& b) { return a.title < b.title; });
-    } else if (ensureIndexReady() && folderOffsets) {
-      const uint16_t total = index.bookCount();
-      std::string title;
-      std::string author;
-      for (uint16_t row = 0; row < total; ++row) {
-        if ((row & 31) == 31) delay(1);
-        const uint16_t ordinal = index.ordinalForRow(library::SortOrder::TitleAsc, row);
-        library::ClixRecord record{};
-        if (ordinal == UINT16_MAX || !index.readRecord(ordinal, record)) continue;
-        if (!index.readPath(record, pathScratch, folderOffsets.get(), folderStride)) continue;
-        if (pathScratch.size() < 2 || pathScratch[0] != '/') continue;
-        const size_t secondSlash = pathScratch.find('/', 1);
-        if (secondSlash == std::string::npos) continue;
-        if (pathScratch.compare(1, secondSlash - 1, shelf.name) != 0) continue;
-        if (!index.readDisplayText(record, title, author)) continue;
-        RecentBook book;
-        book.path = pathScratch;
-        book.title = title;
-        book.author = author;
-        book.pinned = bookIsPinned(pathScratch);
-        classify(std::move(book));
+  if (currentTab == HomeTab::Recent) {
+    for (const auto& recent : RECENT_BOOKS.getBooks()) classify(RecentBook(recent), std::string());
+    std::sort(spineBooks.begin(), spineBooks.end(),
+             [](const ShelfRow& a, const ShelfRow& b) { return a.book.title < b.book.title; });
+  } else if (ensureIndexReady()) {
+    if (!MemoryBudget::hasHeap(MemoryBudget::snapshot(), HOME_WALK_MIN_FREE_HEAP, HOME_WALK_MIN_MAX_ALLOC_HEAP)) {
+      LOG_ERR("BOOKSHELF", "Skipping Home walk: heap too tight");
+    } else {
+      folderOffsets = makeUniqueNoThrow<uint32_t[]>(library::LibraryIndexFile::FOLDER_CHECKPOINT_COUNT);
+      if (folderOffsets && index.buildFolderCheckpoints(folderOffsets.get(), folderStride)) {
+        const uint16_t total = index.bookCount();
+        std::string title;
+        std::string author;
+        for (uint16_t row = 0; row < total && spineBooks.size() + featured.size() < MAX_HOME_BOOKS; ++row) {
+          if ((row & 31) == 31) delay(1);
+          const uint16_t ordinal = index.ordinalForRow(library::SortOrder::TitleAsc, row);
+          library::ClixRecord record{};
+          if (ordinal == UINT16_MAX || !index.readRecord(ordinal, record)) continue;
+          if (!index.readPath(record, pathScratch, folderOffsets.get(), folderStride)) continue;
+          if (pathScratch.size() < 2 || pathScratch[0] != '/') continue;
+          const size_t secondSlash = pathScratch.find('/', 1);
+          if (secondSlash == std::string::npos) continue;  // book sits at the card root: no shelf for it yet
+          std::string folder = pathScratch.substr(1, secondSlash - 1);
+          if (folder.empty() || folder.front() == '.') continue;
+          if (!index.readDisplayText(record, title, author)) continue;
+          RecentBook book;
+          book.path = pathScratch;
+          book.title = title;
+          book.author = author;
+          book.pinned = bookIsPinned(pathScratch);
+          classify(std::move(book), std::move(folder));
+        }
+        // Rows were collected in title order; a stable sort by folder groups them
+        // into folder-contiguous runs (for provideRow()'s section headings) while
+        // preserving title order within each folder.
+        std::stable_sort(spineBooks.begin(), spineBooks.end(),
+                         [](const ShelfRow& a, const ShelfRow& b) { return a.folder < b.folder; });
+      } else {
+        folderOffsets.reset();
+        LOG_ERR("BOOKSHELF", "Cannot prepare folder lookup; Home tab stays empty");
       }
     }
   }
+
   coverCache.invalidate();
   if (!featured.empty()) coverCache.begin();
 }
 
 bool BookshelfActivity::readRow(const int row, RecentBook& out) {
   if (row < 0 || row >= static_cast<int>(spineBooks.size())) return false;
-  out = spineBooks[static_cast<size_t>(row)];
+  out = spineBooks[static_cast<size_t>(row)].book;
   return true;
 }
 
@@ -182,13 +165,13 @@ bool BookshelfActivity::isCurrentlyReading(const std::string& path) const {
   return !books.empty() && books.front().path == path;
 }
 
-void BookshelfActivity::switchShelf(const int newShelf) {
-  if (newShelf < 0 || newShelf >= static_cast<int>(shelves.size()) || newShelf == currentShelf) return;
-  currentShelf = newShelf;
+void BookshelfActivity::switchTab(const HomeTab tab) {
+  if (tab == currentTab) return;
+  currentTab = tab;
   selection = 0;
   topIndex = 0;
   showSelection = false;
-  rebuildShelfRows();
+  rebuildRows();
   requestUpdate();
 }
 
@@ -219,9 +202,7 @@ void BookshelfActivity::handleRowTap(const int row) {
 }
 
 void BookshelfActivity::reloadAfterBookAction() {
-  rebuildShelves();
-  if (currentShelf >= static_cast<int>(shelves.size())) currentShelf = 0;
-  rebuildShelfRows();
+  rebuildRows();
   requestUpdate();
 }
 
@@ -366,7 +347,7 @@ void BookshelfActivity::onTabEvent(const fui::ActionEvent& event, void* user) {
   } else if (event.value == TAB_VALUE_SETTINGS_OFFSET) {
     activityManager.pushActivity(makeUniqueNoThrow<SettingsActivity>(self->renderer, self->mappedInput));
   } else {
-    self->switchShelf(event.value);
+    self->switchTab(event.value == static_cast<int16_t>(HomeTab::Home) ? HomeTab::Home : HomeTab::Recent);
   }
 }
 
@@ -378,7 +359,7 @@ void BookshelfActivity::onRowEvent(const fui::ActionEvent& event, void* user) {
   RecentBook book;
   if (!self->readRow(event.value, book)) return;
   if (event.longPress) {
-    self->showBookActionMenu(book.path, book.title, self->shelves[self->currentShelf].isRecent);
+    self->showBookActionMenu(book.path, book.title, self->currentTab == HomeTab::Recent);
   } else {
     self->handleRowTap(event.value);
   }
@@ -389,7 +370,7 @@ void BookshelfActivity::onFeaturedEvent(const fui::ActionEvent& event, void* use
   if (event.longPress) {
     if (event.value < 0 || event.value >= static_cast<int>(self->featured.size())) return;
     const auto& book = self->featured[static_cast<size_t>(event.value)];
-    self->showBookActionMenu(book.path, book.title, self->shelves[self->currentShelf].isRecent);
+    self->showBookActionMenu(book.path, book.title, self->currentTab == HomeTab::Recent);
   } else {
     self->handleFeaturedTap(event.value);
   }
@@ -397,31 +378,38 @@ void BookshelfActivity::onFeaturedEvent(const fui::ActionEvent& event, void* use
 
 void BookshelfActivity::provideRow(void* user, const uint16_t row, fui::ListItem& item) {
   auto* self = static_cast<BookshelfActivity*>(user);
-  if (!self->readRow(row, self->rowScratch)) {
+  if (row >= self->spineBooks.size()) {
     item.label = tr(STR_LIBRARY_UNAVAILABLE);
     item.enabled = false;
     return;
   }
-  item.label = self->rowScratch.title.c_str();
-  if (!self->rowScratch.author.empty()) item.subtitle = self->rowScratch.author.c_str();
+  const bool isNewFolder = self->currentTab == HomeTab::Home && !self->spineBooks[row].folder.empty() &&
+                           (row == 0 || self->spineBooks[row - 1].folder != self->spineBooks[row].folder);
+  self->rowScratch = self->spineBooks[row];
+  item.label = self->rowScratch.book.title.c_str();
+  if (!self->rowScratch.book.author.empty()) item.subtitle = self->rowScratch.book.author.c_str();
   item.icon = listIconFor(
-      BookActions::isBookCompletedForList(self->rowScratch.path) ? UIIcon::BookCheck
-                                                                   : UITheme::getFileIcon(self->rowScratch.path),
+      BookActions::isBookCompletedForList(self->rowScratch.book.path) ? UIIcon::BookCheck
+                                                                        : UITheme::getFileIcon(self->rowScratch.book.path),
       28);
   item.actionValue = static_cast<int16_t>(row);
+  // Home tab only: an inline folder-name heading before each new folder's first
+  // row, matching upstream's grouped-shelf pill labels -- Recent has no folder
+  // concept, so its rows never carry one.
+  if (isNewFolder) item.sectionHeading = self->rowScratch.folder.c_str();
 }
 
 fui::Rect BookshelfActivity::drawTabs(UiApp::ScreenType& screen, fui::Rect rect) {
-  static constexpr size_t MAX_TAB_ITEMS = 24;
-  std::array<fui::TabItem, MAX_TAB_ITEMS> tabItems{};
-  std::array<std::string, MAX_TAB_ITEMS> labels{};
+  std::array<fui::TabItem, 4> tabItems{};
   int count = 0;
-  for (size_t i = 0; i < shelves.size() && count < static_cast<int>(MAX_TAB_ITEMS) - 2; ++i, ++count) {
-    labels[count] = shelves[i].isRecent ? tr(STR_LIBRARY_RECENTLY_OPENED) : shelves[i].name;
-    tabItems[count].label = labels[count].c_str();
-    tabItems[count].value = static_cast<int16_t>(i);
-    tabItems[count].selected = static_cast<int>(i) == currentShelf;
-  }
+  tabItems[count].label = tr(STR_LIBRARY_RECENTLY_OPENED);
+  tabItems[count].value = static_cast<int16_t>(HomeTab::Recent);
+  tabItems[count].selected = currentTab == HomeTab::Recent;
+  ++count;
+  tabItems[count].label = tr(STR_HOME);
+  tabItems[count].value = static_cast<int16_t>(HomeTab::Home);
+  tabItems[count].selected = currentTab == HomeTab::Home;
+  ++count;
   tabItems[count].value = TAB_VALUE_FILES_OFFSET;
   tabItems[count].icon = fui::bitmapFromIcon(icon_folder_32);
   ++count;
@@ -519,7 +507,7 @@ void BookshelfActivity::buildScreen(UiApp::ScreenType& screen) {
   drawTabs(screen, tabRect);
 
   if (spineBooks.empty() && featured.empty()) {
-    screen.centeredText(shelves[currentShelf].isRecent ? tr(STR_NO_RECENT_BOOKS) : tr(STR_LIBRARY_EMPTY),
+    screen.centeredText(currentTab == HomeTab::Recent ? tr(STR_NO_RECENT_BOOKS) : tr(STR_LIBRARY_EMPTY),
                         theme.bodyText);
     GUI.drawHeader(renderer, UITheme::getHeaderRect(renderer, UITheme::getInstance().getMetrics().homeTopPadding),
                    nullptr);

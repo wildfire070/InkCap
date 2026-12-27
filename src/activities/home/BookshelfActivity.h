@@ -13,19 +13,29 @@
 #include "components/HomeCoverCache.h"
 #include "components/OptionLabels.h"
 
-// Bookshelf home theme: library folders become shelf tabs, books list as
-// compact "spine" rows within a shelf, and the pinned/currently-reading
-// book(s) for that shelf show face-out with a real cover above the list.
-// Replaces HomeActivity entirely when CrossPointSettings::UI_THEME::BOOKSHELF
-// is selected -- see ActivityManager::goHome(), which launches this the same
-// way it already launches a dessen Home Launcher app instead of HomeActivity.
+// Bookshelf home theme: a fixed Recent/Home tab pair -- matching
+// girlwithakeyboard/crosspoint-bookshelf's real default architecture (its own
+// tab bar is RECENT/HOME/COLLECTIONS, with folders only as a user-added tab
+// type), not Phase 1's original one-tab-per-top-level-folder design, which
+// this replaced. Replaces HomeActivity entirely when
+// CrossPointSettings::UI_THEME::BOOKSHELF is selected -- see
+// ActivityManager::goHome(), which launches this the same way it already
+// launches a dessen Home Launcher app instead of HomeActivity.
 //
-// Phase 1 of a staged build (see the project's own CLAUDE.md for the full
-// phase breakdown): one fixed "Recent" shelf plus every top-level library
-// folder, tap-to-preview before opening, the existing long-press book-action
-// menu, and Browse Files from a header button. Editable tabs, user
-// Collections, series stacking, the A-Z jump index and the reading calendar
-// are later phases, not built here.
+// Home lists every book in the library as compact "spine" rows, grouped and
+// labelled by top-level folder via an inline heading before each folder's
+// first row (ListItem::sectionHeading), matching upstream's black-pill
+// grouping within one continuous shelf. Recent lists RecentBooksStore's own
+// chronological list, ungrouped (folders have no meaning there). Both tabs
+// show pinned/currently-reading books face-out above the list; tap-to-preview
+// before opening; long-press reuses the existing book-action menu; Files and
+// Settings stay reachable as trailing tab-bar icons.
+//
+// Phase 1 scope (see the project's own CLAUDE.md for the full phase
+// breakdown): editable tabs, user Collections, series-as-collections
+// stacking, the A-Z jump index and the reading calendar are later phases,
+// not built here -- Home's fixed folder grouping is the whole of this
+// rework, not a step toward those.
 class BookshelfActivity final : public Activity {
  public:
   BookshelfActivity(GfxRenderer& renderer, MappedInputManager& mappedInput);
@@ -38,19 +48,18 @@ class BookshelfActivity final : public Activity {
   bool isUsableBootScreen() const override { return true; }
 
 #ifdef SIMULATOR
-  int simulatorShelfCount() const { return static_cast<int>(shelves.size()); }
-  int simulatorCurrentShelf() const { return currentShelf; }
   int simulatorRowCount() const { return rowCount(); }
   int simulatorFeaturedCount() const { return static_cast<int>(featured.size()); }
-  void simulatorSelectShelf(int index) { switchShelf(index); }
+  void simulatorSelectTab(int tab) { switchTab(tab == 0 ? HomeTab::Recent : HomeTab::Home); }
   void simulatorTapRow(int row) { handleRowTap(row); }
 #endif
 
  private:
-  struct Shelf {
-    std::string name;
-    bool isRecent = false;
-    uint16_t bookCount = 0;
+  enum class HomeTab : uint8_t { Recent, Home };
+
+  struct ShelfRow {
+    RecentBook book;
+    std::string folder;  // Home tab only: top-level folder name, for section headings
   };
 
   using UiApp = freeink::ui::FreeInkApp<28, 3>;
@@ -69,13 +78,12 @@ class BookshelfActivity final : public Activity {
   void drawPreviewCard(UiApp::ScreenType& screen, freeink::ui::Rect rect);
 
   bool ensureIndexReady();
-  void rebuildShelves();
-  void rebuildShelfRows();
+  void rebuildRows();
   int rowCount() const { return static_cast<int>(spineBooks.size()); }
   bool readRow(int row, RecentBook& out);
   static bool isPinned(const std::string& path);
   bool isCurrentlyReading(const std::string& path) const;
-  void switchShelf(int index);
+  void switchTab(HomeTab tab);
   void openBook(const std::string& path);
   void handleRowTap(int row);
   void handleFeaturedTap(int index);
@@ -91,15 +99,14 @@ class BookshelfActivity final : public Activity {
   library::LibraryIndexFile index{true};
   bool indexReady = false;
 
-  std::vector<Shelf> shelves;  // [0] is always "Recent"
-  int currentShelf = 0;
+  HomeTab currentTab = HomeTab::Recent;
 
-  std::vector<RecentBook> spineBooks;  // non-featured books in currentShelf, title order
+  std::vector<ShelfRow> spineBooks;  // non-featured rows in currentTab, title order (Home: folder-grouped)
   // provideRow()'s scratch: item.label/subtitle point into this, which must
-  // outlive the call (c_str() into a provideRow()-local RecentBook dangles
-  // the moment the function returns, before the list actually draws it).
-  RecentBook rowScratch;
-  std::vector<RecentBook> featured;    // pinned/currently-reading books for currentShelf, face-out
+  // outlive the call (c_str() into a provideRow()-local copy dangles the
+  // moment the function returns, before the list actually draws it).
+  ShelfRow rowScratch;
+  std::vector<RecentBook> featured;    // pinned/currently-reading books for currentTab, face-out
   size_t featuredDrawIndex = 0;        // which `featured` entry drawFeatured()'s current bookCard() call is for
 
   int previewRow = -1;  // spine row index currently showing a preview card instead of opening on tap
