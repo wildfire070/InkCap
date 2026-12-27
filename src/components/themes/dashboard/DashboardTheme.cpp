@@ -83,11 +83,10 @@ constexpr int kTallTitleFont = UI_12_FONT_ID;
 constexpr int kProgressTopGap = device_ui::pixels(40);
 constexpr int kProgressBarHeight = device_ui::pixels(8);
 constexpr int kProgressPercentGap = device_ui::pixels(12);
-constexpr int kTallFooterBottomGap = device_ui::pixels(35);
 constexpr int kTallDividerGap = device_ui::pixels(29);
 constexpr int kTallDividerHeight = 2;
 constexpr int kTallTextMargin = device_ui::pixels(10);
-constexpr int kTallMinTextHeight = device_ui::pixels(140);
+constexpr int kTallMinTextHeight = device_ui::pixels(90);
 
 bool isWideScreen(const GfxRenderer& renderer) { return renderer.getScreenWidth() >= device_ui::pixels(560); }
 
@@ -153,21 +152,34 @@ struct DashboardLayout {
   bool isTall() const { return progress.height > 0; }
 };
 
+// Forward-declared: real bodies sit later in this file, next to drawFooterStats()
+// itself, which is the only other caller -- applyTallLayout() below needs them
+// to stay geometrically consistent with where that function actually draws.
+int footerRowGap();
+int footerTopRowCenterY(const GfxRenderer& renderer, const Rect& coverRect);
+
 #if CROSSINK_APP_CAP_TOUCH
 // Rearranges only what sits below the cover. The cover keeps its geometry, so
 // existing thumbnails and the retained Home artwork stay valid.
 void applyTallLayout(const GfxRenderer& renderer, DashboardLayout& layout) {
   if (!gpio.hasTouch() || renderer.getScreenWidth() > renderer.getScreenHeight()) return;
-  const auto safe = UITheme::getInstance().getScreenSafeArea(renderer, false, false);
-  const int halfFooter = (layout.footer.height + 1) / 2;
-  const int footerCenter = safe.y + safe.height - std::max(kTallFooterBottomGap, halfFooter);
-  const int dividerY = footerCenter - std::max(kTallDividerGap, halfFooter + kTallDividerHeight);
+  // Anchored to footerTopRowCenterY(layout.cover) -- the same function
+  // drawFooterStats() itself calls to place the real (stacked, two-row)
+  // footer -- rather than to layout.footer's own height estimate
+  // (readerTypeFooterHeight(), a single translated label's line height,
+  // unchanged since upstream's one-row footer and never updated for this
+  // branch's own two-row redesign). That stale estimate badly understated
+  // the real footer's height, landing the divider between its two rows
+  // instead of above both of them. footerRowGap()/2 stands in for "half a
+  // row's own visual height" (the same constant footerTopRowCenterY/
+  // footerBottomRowCenterY already use to keep two rows from colliding).
+  const int footerTopRowCenter = footerTopRowCenterY(renderer, layout.cover);
+  const int dividerY = footerTopRowCenter - footerRowGap() / 2 - kTallDividerGap;
   const int progressY = layout.stats.y + layout.stats.height + kProgressTopGap;
   const int textY = progressY + kProgressBarHeight + kTallTextMargin;
   const int textH = dividerY - kTallTextMargin - textY;
   if (textH < kTallMinTextHeight) return;
 
-  layout.footer.y = footerCenter - layout.footer.height / 2;
   layout.progress = Rect{layout.footer.x, progressY, layout.footer.width, kProgressBarHeight};
   layout.text = Rect{layout.footer.x, textY, layout.footer.width, textH};
 }
