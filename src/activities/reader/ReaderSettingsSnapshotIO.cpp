@@ -128,7 +128,7 @@ bool readReaderSettingsSnapshot(FsFile& file, ReaderSettingsSnapshot& out, const
         readU8(file, out.embeddedStyle) && readU8(file, out.hyphenationEnabled) && readU8(file, out.textAntiAliasing) &&
         (!includesLegacyReaderDarkMode || readU8(file, discardedLegacyReaderDarkMode)) &&
         readU8(file, out.imageRendering) && readU8(file, out.extraParagraphSpacing) &&
-        readU8(file, out.forceParagraphIndents) && readU8(file, out.focusReadingEnabled) &&
+        readU8(file, out.paragraphIndentation) && readU8(file, out.focusReadingEnabled) &&
         readU8(file, out.guideReadingEnabled))) {
     return false;
   }
@@ -149,7 +149,7 @@ bool writeReaderSettingsSnapshot(FsFile& file, const ReaderSettingsSnapshot& in)
          writeU8(file, in.publisherPageNumbers) && writeU8(file, in.paragraphAlignment) &&
          writeU8(file, in.embeddedStyle) && writeU8(file, in.hyphenationEnabled) &&
          writeU8(file, in.textAntiAliasing) && writeU8(file, in.imageRendering) &&
-         writeU8(file, in.extraParagraphSpacing) && writeU8(file, in.forceParagraphIndents) &&
+         writeU8(file, in.extraParagraphSpacing) && writeU8(file, in.paragraphIndentation) &&
          writeU8(file, in.focusReadingEnabled) && writeU8(file, in.guideReadingEnabled) &&
          writeU8(file, normalizeRenderModeRaw(in.epubRenderMode)) &&
          writeU8(file, in.indexingMethod < INDEXING_METHOD_COUNT ? in.indexingMethod : INDEXING_FULL_SECTION) &&

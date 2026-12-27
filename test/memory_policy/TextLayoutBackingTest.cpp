@@ -147,7 +147,7 @@ struct SpacingLayout {
 };
 
 SpacingLayout layoutWithCharacterSpacing(const int8_t spacing) {
-  ParsedText text(false, false, false, false, false, 0, BlockStyle(), false, spacing);
+  ParsedText text(false, false, false, 0, BlockStyle(), false, spacing);
   const std::vector<std::string> words = {"A", "paragraph", "with", "different", "word", "lengths", "and", "text."};
   for (int i = 0; i < 200; ++i) text.addWord(words[i % words.size()], EpdFontFamily::REGULAR);
   GfxRenderer renderer;

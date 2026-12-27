@@ -32,3 +32,8 @@ inline void xSemaphoreGive(void* semaphore) {
   lock->holder = nullptr;
   lock->mutex.unlock();
 }
+// This branch's own recursive-mutex ScalableFontAccess path (renderMutexRecursive) --
+// every test here configures a plain, non-recursive lock, so these only need to exist
+// for the recursive branch to compile, not to model real re-entrant semantics.
+inline int xSemaphoreTakeRecursive(void* semaphore, int ticks) { return xSemaphoreTake(semaphore, ticks); }
+inline void xSemaphoreGiveRecursive(void* semaphore) { xSemaphoreGive(semaphore); }

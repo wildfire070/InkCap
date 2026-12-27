@@ -60,7 +60,7 @@ void appendV10PlusSnapshotBody(RawWriter& w) {
   w.u8(1);    // textAntiAliasing
   w.u8(0);    // imageRendering
   w.u8(0);    // extraParagraphSpacing
-  w.u8(1);    // forceParagraphIndents
+  w.u8(1);    // paragraphIndentation
   w.u8(0);    // focusReadingEnabled
   w.u8(0);    // guideReadingEnabled
   w.u8(0);    // epubRenderMode (CrossInkDefault)

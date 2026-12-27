@@ -146,6 +146,7 @@ struct Epub {
     return guide;
   }
   std::string getPath() const { return "/book.epub"; }
+  std::string getCachePath() const { return "/.crosspoint/epub_book"; }
 };
 namespace EpubReaderUtils {
 struct Progress {
@@ -174,9 +175,20 @@ struct AppState {
 // the silent-restart page-build resume feature, so it always reports no
 // pending restart.
 bool consumeSilentRestartReaderPageBuild(const std::string&, uint16_t&, uint16_t&, bool&) { return false; }
+// Only the one method the extracted onEnter() range actually calls -- protectFallback() --
+// matters here; this test doesn't exercise the debouncer's own save-policy behavior.
+struct ProgressSaveDebouncer {
+  bool unreadable = false;
+  uint32_t fallbackPositionKey = 0;
+  void protectFallback(uint32_t positionKey) {
+    unreadable = true;
+    fallbackPositionKey = positionKey;
+  }
+};
 struct Reader {
   std::unique_ptr<Epub> epub = std::make_unique<Epub>();
   int currentSpineIndex = 0, nextPageNumber = 0, cachedSpineIndex = -1;
+  ProgressSaveDebouncer progressSaveDebouncer;
   float pendingSpineProgress = -1;
   uint16_t pendingParagraphIndex = UINT16_MAX, pendingClippingIndex = UINT16_MAX;
   bool pendingPercentJump = false, pendingRelayoutReposition = false;

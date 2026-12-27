@@ -75,13 +75,12 @@ struct LibraryActivity {
   void requestUpdate() { ++redraws; }
   void loadGridPageCovers();
 };
-// Percentage reads must not create an SD cache as a side effect.
+// Percentage reads must not create an SD cache as a side effect. Only reached when
+// confirmedFinal's progressPercent>=99.5f branch is live, which this test's fixed
+// spine/page values never satisfy -- a real load is unexercised here.
 float loadCachedEpubPercentFromCachePath(const std::string&) { return -1.0f; }
 int percentWrites = 0;
 void saveCachedEpubPercentToCachePath(const std::string&, float) { ++percentWrites; }
-// Only reached when confirmedFinal's progressPercent>=99.5f branch is live, which this
-// test's fixed spine/page values never satisfy -- a real load is unexercised here.
-float loadCachedEpubPercentFromCachePath(const std::string&) { return -1.0f; }
 float clampProgressPercent(float p) { return std::clamp(p, 0.0f, 100.0f); }
 struct RecentBook {
   std::string path = "/book.epub";
@@ -92,7 +91,6 @@ struct Epub {
   std::string getCachePath() const { return "/cache"; }
   int getSpineItemsCount() const { return 4; }
   float calculateProgress(int, float page) const { return page / 4; }
-  int getSpineItemsCount() const { return 4; }
 };
 struct BookMetadataCache {
   explicit BookMetadataCache(const std::string&) {}
