@@ -22,8 +22,14 @@
 // straddles a record; and since recordStart is 512-aligned and 128 divides 512,
 // every chunk read is aligned by construction rather than by remembering to.
 
+#include <cctype>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
+#include <cstring>
+#include <limits>
+#include <string>
 
 namespace library {
 
@@ -58,6 +64,39 @@ inline uint64_t clixPathHash(const char* data, const size_t len) {
     hash *= 1099511628211ULL;
   }
   return hash;
+}
+
+// Flip the sign half of IEEE-754 so u32 order matches signed numeric order.
+// Mirrors LibraryBuilder's own private parseSeriesPosition() (kept separate
+// there for its own internal use, matching this codebase's established
+// convention of a small, stable helper duplicated locally rather than
+// widening another file's public surface) so a consumer reading a stored
+// position, and a test building one, share one definition of the encoding.
+// CLIX_UNKNOWN_SERIES_POSITION on any unparsable input.
+inline uint32_t encodeSeriesPosition(const std::string& text) {
+  static_assert(std::numeric_limits<float>::is_iec559, "series positions require IEEE-754 floats");
+  if (text.empty()) return CLIX_UNKNOWN_SERIES_POSITION;
+  char* end = nullptr;
+  const float value = std::strtof(text.c_str(), &end);
+  const bool parsed = end != text.c_str();
+  while (std::isspace(static_cast<unsigned char>(*end))) ++end;
+  if (!parsed || *end != '\0' || !std::isfinite(value)) return CLIX_UNKNOWN_SERIES_POSITION;
+  uint32_t bits = 0;
+  static_assert(sizeof(bits) == sizeof(value), "series position needs a 32-bit float");
+  const float normalized = value == 0 ? 0 : value;  // -0 and +0 have the same order.
+  memcpy(&bits, &normalized, sizeof(bits));
+  return bits & 0x80000000u ? ~bits : bits ^ 0x80000000u;
+}
+
+// Reverses encodeSeriesPosition()'s transform. CLIX_UNKNOWN_SERIES_POSITION has
+// no inverse; the caller must check for it before calling this.
+inline float decodeSeriesPosition(const uint32_t bits) {
+  static_assert(std::numeric_limits<float>::is_iec559, "series positions require IEEE-754 floats");
+  const uint32_t rawBits = (bits & 0x80000000u) ? (bits ^ 0x80000000u) : ~bits;
+  float value = 0;
+  static_assert(sizeof(rawBits) == sizeof(value), "series position needs a 32-bit float");
+  memcpy(&value, &rawBits, sizeof(value));
+  return value;
 }
 
 enum ClixFlags : uint8_t {

@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 
+#include <cstdlib>
 #include <cstring>
 #include <vector>
 
@@ -236,4 +237,32 @@ TEST(LibraryFormat, ByteImageIsStableAcrossBuilds) {
   EXPECT_EQ(offsetof(ClixHeader, bookCount), 8u);
   EXPECT_EQ(offsetof(ClixHeader, folderStart), 16u);
   EXPECT_EQ(offsetof(ClixHeader, selfSize), 40u);
+}
+
+TEST(SeriesPosition, DecodeReversesEncodeForPositiveNegativeAndZero) {
+  for (const char* text : {"4", "4.0", "0", "-1", "10.5", "-0.5", "2"}) {
+    const uint32_t encoded = encodeSeriesPosition(text);
+    ASSERT_NE(encoded, CLIX_UNKNOWN_SERIES_POSITION) << text;
+    EXPECT_FLOAT_EQ(decodeSeriesPosition(encoded), std::strtof(text, nullptr)) << text;
+  }
+}
+
+TEST(SeriesPosition, EncodeOrdersLikeSignedNumbersEvenAsUnsignedBits) {
+  // The whole point of the transform: comparing the encoded u32s directly
+  // (no decode) must agree with comparing the original floats.
+  const uint32_t negTen = encodeSeriesPosition("-10");
+  const uint32_t negOne = encodeSeriesPosition("-1");
+  const uint32_t zero = encodeSeriesPosition("0");
+  const uint32_t one = encodeSeriesPosition("1");
+  const uint32_t ten = encodeSeriesPosition("10");
+  EXPECT_LT(negTen, negOne);
+  EXPECT_LT(negOne, zero);
+  EXPECT_LT(zero, one);
+  EXPECT_LT(one, ten);
+}
+
+TEST(SeriesPosition, EncodeRejectsEmptyAndUnparsableText) {
+  EXPECT_EQ(encodeSeriesPosition(""), CLIX_UNKNOWN_SERIES_POSITION);
+  EXPECT_EQ(encodeSeriesPosition("invalid"), CLIX_UNKNOWN_SERIES_POSITION);
+  EXPECT_EQ(encodeSeriesPosition("4.0 and a half"), CLIX_UNKNOWN_SERIES_POSITION);
 }

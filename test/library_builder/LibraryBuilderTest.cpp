@@ -6,6 +6,7 @@
 #include <numeric>
 #include <random>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "Ao3LibrarianDefs.h"
@@ -549,6 +550,32 @@ TEST_F(LibraryBuilderTest, SeriesAndGenreSurviveRebuildWithoutReparsing) {
   uint32_t position = 0;
   ASSERT_TRUE(index.readSeriesPosition(record, position));
   EXPECT_NE(position, CLIX_UNKNOWN_SERIES_POSITION);
+}
+
+// Ground truth for library::decodeSeriesPosition() (NextBookFinder's series-lookup
+// helper, LibraryFormat.h): it must invert whatever the *real* parseSeriesPosition()
+// above actually wrote, not just a second copy of the same transform re-derived
+// independently. Runs several representative values, including negative and
+// fractional ones, through the real walk rather than re-implementing the encoder.
+TEST_F(LibraryBuilderTest, DecodeSeriesPositionInvertsTheRealWalkEncoder) {
+  // A series position is only kept when a series name is also present --
+  // LibraryBuilder.cpp resets it to CLIX_UNKNOWN_SERIES_POSITION otherwise.
+  bookMetadata["/a.epub"].series = "Earthsea";
+  bookMetadata["/a.epub"].seriesIndex = "4.0";
+  bookMetadata["/b.epub"].series = "Earthsea";
+  bookMetadata["/b.epub"].seriesIndex = "-1.5";
+  ASSERT_TRUE(buildLibraryIndex("/", stats, true));
+
+  LibraryIndexFile index;
+  ASSERT_TRUE(index.open(INDEX));
+  for (const auto& [path, expected] : std::vector<std::pair<std::string, float>>{{"/a.epub", 4.0f}, {"/b.epub", -1.5f}}) {
+    ClixRecord record{};
+    ASSERT_TRUE(recordAtPath(index, path, record));
+    uint32_t position = 0;
+    ASSERT_TRUE(index.readSeriesPosition(record, position));
+    ASSERT_NE(position, CLIX_UNKNOWN_SERIES_POSITION);
+    EXPECT_FLOAT_EQ(decodeSeriesPosition(position), expected) << path;
+  }
 }
 
 // Coverage for the AO3 piggyback-write logic added to stageRecord(): for a file under the
