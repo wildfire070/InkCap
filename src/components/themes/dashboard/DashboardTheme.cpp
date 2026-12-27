@@ -83,10 +83,11 @@ constexpr int kTallTitleFont = UI_12_FONT_ID;
 constexpr int kProgressTopGap = device_ui::pixels(40);
 constexpr int kProgressBarHeight = device_ui::pixels(8);
 constexpr int kProgressPercentGap = device_ui::pixels(12);
+constexpr int kTallFooterBottomGap = device_ui::pixels(35);
 constexpr int kTallDividerGap = device_ui::pixels(29);
 constexpr int kTallDividerHeight = 2;
 constexpr int kTallTextMargin = device_ui::pixels(10);
-constexpr int kTallMinTextHeight = device_ui::pixels(90);
+constexpr int kTallMinTextHeight = device_ui::pixels(140);
 
 bool isWideScreen(const GfxRenderer& renderer) { return renderer.getScreenWidth() >= device_ui::pixels(560); }
 
@@ -152,34 +153,32 @@ struct DashboardLayout {
   bool isTall() const { return progress.height > 0; }
 };
 
-// Forward-declared: real bodies sit later in this file, next to drawFooterStats()
-// itself, which is the only other caller -- applyTallLayout() below needs them
-// to stay geometrically consistent with where that function actually draws.
-int footerRowGap();
-int footerTopRowCenterY(const GfxRenderer& renderer, const Rect& coverRect);
-
 #if CROSSINK_APP_CAP_TOUCH
 // Rearranges only what sits below the cover. The cover keeps its geometry, so
 // existing thumbnails and the retained Home artwork stay valid.
+//
+// Reads layout.footer.height (readerTypeFooterHeight()'s single-row estimate)
+// as the real footer height, which only holds because this function is paired
+// with drawFooterStatsWide() below -- the upstream one-row footer, used
+// precisely because drawBelowCover() (this function's only caller) only ever
+// runs when Companion isn't live, so there's nothing to reserve the stacked
+// two-row footer's extra horizontal space for. Do not pair this with the
+// stacked companion-safe drawFooterStats(): its rows are positioned
+// independently via footerTopRowCenterY()/footerBottomRowCenterY(), not from
+// layout.footer at all, and the two would drift apart exactly as they did
+// before this was caught.
 void applyTallLayout(const GfxRenderer& renderer, DashboardLayout& layout) {
   if (!gpio.hasTouch() || renderer.getScreenWidth() > renderer.getScreenHeight()) return;
-  // Anchored to footerTopRowCenterY(layout.cover) -- the same function
-  // drawFooterStats() itself calls to place the real (stacked, two-row)
-  // footer -- rather than to layout.footer's own height estimate
-  // (readerTypeFooterHeight(), a single translated label's line height,
-  // unchanged since upstream's one-row footer and never updated for this
-  // branch's own two-row redesign). That stale estimate badly understated
-  // the real footer's height, landing the divider between its two rows
-  // instead of above both of them. footerRowGap()/2 stands in for "half a
-  // row's own visual height" (the same constant footerTopRowCenterY/
-  // footerBottomRowCenterY already use to keep two rows from colliding).
-  const int footerTopRowCenter = footerTopRowCenterY(renderer, layout.cover);
-  const int dividerY = footerTopRowCenter - footerRowGap() / 2 - kTallDividerGap;
+  const auto safe = UITheme::getInstance().getScreenSafeArea(renderer, false, false);
+  const int halfFooter = (layout.footer.height + 1) / 2;
+  const int footerCenter = safe.y + safe.height - std::max(kTallFooterBottomGap, halfFooter);
+  const int dividerY = footerCenter - std::max(kTallDividerGap, halfFooter + kTallDividerHeight);
   const int progressY = layout.stats.y + layout.stats.height + kProgressTopGap;
   const int textY = progressY + kProgressBarHeight + kTallTextMargin;
   const int textH = dividerY - kTallTextMargin - textY;
   if (textH < kTallMinTextHeight) return;
 
+  layout.footer.y = footerCenter - layout.footer.height / 2;
   layout.progress = Rect{layout.footer.x, progressY, layout.footer.width, kProgressBarHeight};
   layout.text = Rect{layout.footer.x, textY, layout.footer.width, textH};
 }
@@ -741,6 +740,88 @@ void drawFooterStats(const GfxRenderer& renderer, const Rect& coverRect, const G
   drawIconLabel(renderer, readerTypeIcon(globalStats), coverRect.x, row2CenterY, readerLabel, leftTextW, inverted);
 }
 
+void drawRightAnchoredFooterStat(const GfxRenderer& renderer, const int labelRightX, const int centerY,
+                                 const int maxTextW, const char* value, const char* label,
+                                 const bool inverted = false) {
+  const int valueLineH = renderer.getLineHeight(kDashboardTitleFont);
+  const int labelLineH = renderer.getLineHeight(kFooterLabelFont);
+  const int totalH = valueLineH + kStatsValueLabelGap + labelLineH;
+  const auto visibleValue = renderer.truncatedText(kDashboardTitleFont, value, maxTextW, EpdFontFamily::BOLD);
+  const int valueW = renderer.getTextWidth(kDashboardTitleFont, visibleValue.c_str(), EpdFontFamily::BOLD);
+  const std::string visibleLabel = renderer.truncatedText(kFooterLabelFont, label, maxTextW);
+  const int labelW = renderer.getTextWidth(kFooterLabelFont, visibleLabel.c_str());
+  const int labelX = labelRightX - std::max(labelW, valueW);
+  const int topY = centerY - totalH / 2;
+  const int blockW = std::max(labelW, valueW);
+  renderer.drawText(kDashboardTitleFont, labelX + (blockW - valueW) / 2, topY, visibleValue.c_str(), !inverted,
+                    EpdFontFamily::BOLD);
+  renderer.drawText(kFooterLabelFont, labelX + (blockW - labelW) / 2, topY + valueLineH + kStatsValueLabelGap,
+                    visibleLabel.c_str(), !inverted);
+}
+
+void drawRightAlignedIconLabel(const GfxRenderer& renderer, const uint8_t* icon, const int rightX, const int centerY,
+                               const char* label, const int maxTextW, const bool inverted = false) {
+  fui::GfxRendererTarget target(renderer);
+  target.setFont(fui::GfxRendererTarget::FONT_SMALL, kFooterLabelFont);
+  const auto style = readerTypeTextStyle();
+  const auto textWidth = static_cast<int16_t>(maxTextW);
+  const auto measured = fui::measureWrappedText(target, label, style, textWidth);
+  const int textX = rightX - measured.width;
+  const int iconX = textX - kFooterIconTextGap - kFooterIconSize;
+  if (inverted) {
+    renderer.drawIconInverted(icon, iconX, centerY - kFooterIconSize / 2, kFooterIconSize, kFooterIconSize);
+  } else {
+    renderer.drawIcon(icon, iconX, centerY - kFooterIconSize / 2, kFooterIconSize, kFooterIconSize);
+  }
+  // Wrap at the available width, then center each line within the measured text
+  // block. Do not rewrap at the narrower measured width.
+  const auto top = static_cast<int16_t>(centerY - measured.height / 2);
+  fui::layoutText(
+      target, fui::Rect{0, top, textWidth, measured.height}, label, style, [&](const char* line, fui::Rect run) {
+        renderer.drawText(kFooterLabelFont, textX + (measured.width - run.width) / 2, run.y, line, !inverted);
+      });
+}
+
+// Upstream's own one-row footer (both stats side by side on footer's own rect,
+// not stacked), used only by drawBelowCover() -- Companion is never live in
+// that caller, so nothing needs the right half of the screen this leaves free.
+// Do not call this from the companion-safe path above: that one genuinely
+// needs the stacked layout's freed column.
+void drawFooterStatsWide(const GfxRenderer& renderer, const Rect& footer, const GlobalReadingStats* globalStats,
+                         const bool inverted = false) {
+  const int centerY = footer.y + footer.height / 2;
+  const int halfW = footer.width / 2;
+
+  if (!halClock.isAvailable()) {
+    char totalTime[40];
+    char booksRead[16];
+    const uint32_t totalReadingSeconds = globalStats != nullptr ? globalStats->totalReadingSeconds : 0;
+    const uint32_t completedBooks = globalStats != nullptr ? globalStats->completedBooks : 0;
+    BookReadingStats::formatDuration(totalReadingSeconds, totalTime, sizeof(totalTime));
+    snprintf(booksRead, sizeof(booksRead), "%lu", static_cast<unsigned long>(completedBooks));
+
+    const int maxTextW = std::max(1, halfW - kFooterPairGap);
+    drawLeftAnchoredFooterStat(renderer, footer.x, centerY, maxTextW, totalTime,
+                               tr(STR_STATS_TOTAL_READING_TIME_LBL_SHORT), inverted);
+    const int rightX = footer.x + footer.width;
+    drawRightAnchoredFooterStat(renderer, rightX, centerY, maxTextW, booksRead, tr(STR_STATS_COMPLETED_LBL),
+                               inverted);
+    return;
+  }
+
+  char streakBuf[48];
+  formatStreakStat(globalStats, streakBuf, sizeof(streakBuf));
+
+  const int leftTextW = halfW - kFooterPairGap - kFooterIconSize - kFooterIconTextGap;
+  drawIconLabel(renderer, StreakIcon, footer.x, centerY, streakBuf, leftTextW, inverted);
+
+  const char* readerLabel = readerTypeLabel(globalStats);
+  const int rightX = footer.x + footer.width;
+  const int maxReaderTextW = readerTypeTextWidth(footer.width);
+  drawRightAlignedIconLabel(renderer, readerTypeIcon(globalStats), rightX, centerY, readerLabel, maxReaderTextW,
+                            inverted);
+}
+
 // Takes `text`, sized to the cover's own width by the caller (not the full
 // content width) for the same companion-column reason as drawFooterStats()
 // above. The overflow guard (if (textY + titleLineH > text.y + text.height))
@@ -849,13 +930,12 @@ void drawBelowCover(const GfxRenderer& renderer, const DashboardLayout& layout, 
   } else {
     drawBookText(renderer, layout.text, book, currentChapterTitle, black);
   }
-  // layout.cover, not layout.footer: drawFooterStats()'s coverRect param is a floor
-  // check (footerBottomRowCenterY()'s own coverRect.y + coverRect.height + 120),
-  // not a footer-area rect -- passing the already-near-the-bottom footer rect there
-  // pushes that floor off-screen, which this branch's drawFooterStats() call needs
-  // the real cover rect to avoid (found wiring this previously-unreferenced
-  // function in: the footer text itself landed below the visible 800px screen).
-  if (showFooter) drawFooterStats(renderer, layout.cover, globalStats, !black);
+  // drawFooterStatsWide(), not the stacked drawFooterStats(): this caller only
+  // ever runs when Companion isn't live (see its own two call sites), so there's
+  // nothing to keep the right half of the screen free for -- upstream's
+  // one-row footer, drawn directly into layout.footer, is both cheaper and
+  // exactly what applyTallLayout()'s own divider math already assumes.
+  if (showFooter) drawFooterStatsWide(renderer, layout.footer, globalStats, !black);
 }
 }  // namespace
 
