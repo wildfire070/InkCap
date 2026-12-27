@@ -16,6 +16,7 @@
 #include "activities/home/FileBrowserActivity.h"
 #include "activities/settings/SettingsActivity.h"
 #include "activities/util/ConfirmationActivity.h"
+#include "FavouriteBooksStore.h"
 #include "components/UIThemeTokens.h"
 #include "components/UITheme.h"
 #include "components/UiAppHelpers.h"
@@ -64,6 +65,7 @@ void BookshelfActivity::onEnter() {
     renderer.setOrientation(GfxRenderer::Orientation::Portrait);
     app.setDevice(uiTarget.deviceContext());
     if (RECENT_BOOKS.pruneMissing()) RECENT_BOOKS.saveToFile();
+    if (FAVOURITE_BOOKS.pruneMissing()) FAVOURITE_BOOKS.saveToFile();
     applySharedUiTheme(app, uiTarget);
     app.on(ACTION_TAB, &BookshelfActivity::onTabEvent, this);
     app.on(ACTION_ROW, &BookshelfActivity::onRowEvent, this);

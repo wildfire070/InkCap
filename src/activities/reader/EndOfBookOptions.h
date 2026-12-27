@@ -80,7 +80,6 @@ class EndOfBookOptions {
 
   GfxRenderer& renderer;
   std::string currentBookPath;
-  std::string currentBookTitle;
   // Full absolute path of the "Next" candidate (a series match, or else a
   // folder sibling), or empty when neither found anything. Written by the
   // render task in loadOnce(), immutable afterwards; the main task only reads

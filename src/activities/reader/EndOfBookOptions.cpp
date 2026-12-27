@@ -39,7 +39,6 @@ void EndOfBookOptions::loadOnce(const std::string& currentBookPath_, const std::
   }
 
   currentBookPath = currentBookPath_;
-  currentBookTitle = displayName(currentBookPath);
 
   auto seriesMatch = NextBookFinder::findNextInSeries(currentBookPath, seriesName, seriesIndexValue, 1);
   if (!seriesMatch.empty()) {
