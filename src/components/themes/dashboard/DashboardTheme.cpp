@@ -837,7 +837,13 @@ void drawBelowCover(const GfxRenderer& renderer, const DashboardLayout& layout, 
   } else {
     drawBookText(renderer, layout.text, book, currentChapterTitle, black);
   }
-  if (showFooter) drawFooterStats(renderer, layout.footer, globalStats, !black);
+  // layout.cover, not layout.footer: drawFooterStats()'s coverRect param is a floor
+  // check (footerBottomRowCenterY()'s own coverRect.y + coverRect.height + 120),
+  // not a footer-area rect -- passing the already-near-the-bottom footer rect there
+  // pushes that floor off-screen, which this branch's drawFooterStats() call needs
+  // the real cover rect to avoid (found wiring this previously-unreferenced
+  // function in: the footer text itself landed below the visible 800px screen).
+  if (showFooter) drawFooterStats(renderer, layout.cover, globalStats, !black);
 }
 }  // namespace
 
@@ -880,20 +886,33 @@ void DashboardTheme::drawRecentBookCover(GfxRenderer& renderer, Rect rect, const
   const auto& bookPath = recentBooks[0].path;
   std::optional<uint32_t> estimatedWpm;
   if (FsHelpers::hasEpubExtension(bookPath)) estimatedWpm = stats ? stats->readingSpeed.wordsPerMinute() : 0;
-  // false: this branch never draws the tall-layout progress bar (see drawBookText()'s
-  // own comment below) -- the stats block keeps its ordinary, non-progress-bar layout.
+  // Companion claims the column to the right of the cover (see
+  // getHomeCompanionLayout()'s own comment) only while it is actually enabled for
+  // Home -- when it isn't, nothing competes for that space, so upstream's
+  // drawBelowCover() (full content width, its own tall-layout progress bar on
+  // touch boards) is safe to use instead of the cover-width companion-safe path.
+  const bool companionLive = SETTINGS.companionEnabled && SETTINGS.companionOnHome;
+  if (companionLive) {
+    // false: this branch never draws the tall-layout progress bar (see
+    // drawBookText()'s own comment below) -- the stats block keeps its ordinary,
+    // non-progress-bar layout.
+    drawDashboardStats(renderer, layout.stats, stats, progressPercent, showBookStatsForPath(bookPath), true,
+                       /*hasProgressBar=*/false, estimatedWpm);
+    // Width/x capped to the cover, not layout.text's full content width -- see
+    // drawBookText()'s own comment. Not drawBelowCover(): its tall-layout branch
+    // (and upstream's single-row footer, drawn at layout's full content width)
+    // would collide with the companion column to the right of the cover, which
+    // this branch's own getHomeCompanionLayout() uses for exactly that space.
+    drawBookText(renderer, Rect{coverRect.x, layout.text.y, coverRect.width, layout.text.height}, recentBooks[0],
+                currentChapterTitle);
+    // Takes coverRect, not layout.footer: drawFooterStats() is this branch's own
+    // companion-aware helper (see its comment), not upstream's single-row redesign.
+    if (SETTINGS.shouldTrackReadingStats()) drawFooterStats(renderer, coverRect, globalStats);
+    return;
+  }
   drawDashboardStats(renderer, layout.stats, stats, progressPercent, showBookStatsForPath(bookPath), true,
-                     /*hasProgressBar=*/false, estimatedWpm);
-  // Width/x capped to the cover, not layout.text's full content width -- see
-  // drawBookText()'s own comment. Not drawBelowCover(): its tall-layout branch
-  // (and upstream's single-row footer, drawn at layout's full content width)
-  // would collide with the companion column to the right of the cover, which
-  // this branch's own getHomeCompanionLayout() uses for exactly that space.
-  drawBookText(renderer, Rect{coverRect.x, layout.text.y, coverRect.width, layout.text.height}, recentBooks[0],
-              currentChapterTitle);
-  // Takes coverRect, not layout.footer: drawFooterStats() is this branch's own
-  // companion-aware helper (see its comment), not upstream's single-row redesign.
-  if (SETTINGS.shouldTrackReadingStats()) drawFooterStats(renderer, coverRect, globalStats);
+                     /*hasProgressBar=*/layout.isTall(), estimatedWpm);
+  drawBelowCover(renderer, layout, recentBooks[0], globalStats, progressPercent, currentChapterTitle, true);
 }
 
 HomeCompanionLayout DashboardTheme::getHomeCompanionLayout(const GfxRenderer& renderer, const Rect, const Rect coverRect,
@@ -946,11 +965,11 @@ void DashboardTheme::drawSleepScreen(const GfxRenderer& renderer, const RecentBo
   const Rect& coverRect = layout.cover;
   if (coverRect.width <= 0 || coverRect.height <= 0) return;
   drawBookCover(renderer, coverRect, book, inverted ? Color::White : Color::Black);
-  // false: see drawRecentBookCover()'s matching comment -- the sleep screen keeps
-  // its existing companion-safe layout rather than drawBelowCover()'s tall branch.
+  // Companion never draws on the sleep screen (confirmed: no caller of
+  // drawSleepScreen() ever reserves companion space), so drawBelowCover()'s
+  // full-width tall layout is always safe here -- no companionLive gate needed,
+  // unlike drawRecentBookCover()'s matching Home-screen case.
   drawDashboardStats(renderer, layout.stats, stats, progressPercent, showBookStatsForPath(book.path), inverted,
-                     /*hasProgressBar=*/false);
-  drawBookText(renderer, Rect{coverRect.x, layout.text.y, coverRect.width, layout.text.height}, book,
-              currentChapterTitle, inverted);
-  if (SETTINGS.shouldTrackReadingStats()) drawFooterStats(renderer, coverRect, globalStats, !inverted);
+                     /*hasProgressBar=*/layout.isTall());
+  drawBelowCover(renderer, layout, book, globalStats, progressPercent, currentChapterTitle, inverted);
 }
