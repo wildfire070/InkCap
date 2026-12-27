@@ -16,6 +16,7 @@
 #include "BookmarkStore.h"
 #include "ClippingStore.h"
 #include "CrossPointState.h"
+#include "FavouriteBooksStore.h"
 #include "RecentBooksStore.h"
 #include "sync/BookSyncFile.h"
 #include "sync/ProgressBookIterator.h"
@@ -292,6 +293,11 @@ RenameMigrationResult migrateRenamedBookState(const std::string& oldPath, const 
         recentMoved = false;
       }
     }
+    // Not gated on recentMoved -- a favourite flag is independent of recents
+    // membership, and a no-op (oldPath/here newPath was never favourited) is
+    // the common case, not an error, so nothing here needs its own rollback
+    // bookkeeping the way RECENT_BOOKS does.
+    FAVOURITE_BOOKS.updatePath(newPath, oldPath);
     return rolledBack;
   };
 
@@ -320,6 +326,7 @@ RenameMigrationResult migrateRenamedBookState(const std::string& oldPath, const 
     if (!RECENT_BOOKS.updatePath(oldPath, newPath, oldCachePath, newCachePath)) {
       LOG_ERR("BookMove", "Failed to recover recent book at new path %s", newPath.c_str());
     }
+    FAVOURITE_BOOKS.updatePath(oldPath, newPath);
     if (shouldMoveOpenPath) {
       APP_STATE.openEpubPath = newPath;
       if (!APP_STATE.saveToFile()) {
@@ -389,6 +396,7 @@ RenameMigrationResult migrateRenamedBookState(const std::string& oldPath, const 
     return recover();
   }
   recentMoved = true;
+  FAVOURITE_BOOKS.updatePath(oldPath, newPath);
 
   if (shouldMoveOpenPath) {
     APP_STATE.openEpubPath = newPath;
@@ -451,6 +459,9 @@ bool migrateMovedEpubState(const std::string& oldPath, const std::string& newPat
     RECENT_BOOKS.removeByPath(oldPath);
     RECENT_BOOKS.removeByPath(newPath);
   }
+  // Independent of keepInRecents -- a favourite flag has nothing to do with
+  // recents membership, so it always follows the book, archived or not.
+  FAVOURITE_BOOKS.updatePath(oldPath, newPath);
 
   if (APP_STATE.openEpubPath == oldPath) {
     APP_STATE.openEpubPath = newPath;

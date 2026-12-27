@@ -42,6 +42,17 @@ bool FavouriteBooksStore::setFavourite(const std::string& path, const bool favou
   return true;
 }
 
+bool FavouriteBooksStore::updatePath(const std::string& oldPath, const std::string& newPath) {
+  ensureLoaded();
+
+  if (oldPath == newPath) return false;
+  const auto it = std::find(paths.begin(), paths.end(), oldPath);
+  if (it == paths.end()) return false;
+  *it = newPath;
+  saveToFile();
+  return true;
+}
+
 bool FavouriteBooksStore::pruneMissing() {
   ensureLoaded();
 

@@ -32,6 +32,12 @@ class FavouriteBooksStore : public PersistableStore<FavouriteBooksStore> {
   // (returns false) if the path's membership already matches. Persists on success.
   bool setFavourite(const std::string& path, bool favourite);
 
+  // Re-keys an entry to newPath in place after its file was renamed/moved, same
+  // as Ao3MarkedForLaterStore::updatePath() -- a no-op (returns false, not an
+  // error) when oldPath was never favourited, which is the common case and
+  // never blocks the rename it rides along with. Persists on success.
+  bool updatePath(const std::string& oldPath, const std::string& newPath);
+
   // Remove entries whose backing file is no longer on the SD card.
   // Returns true if any entry was removed. Does not persist -- caller decides.
   bool pruneMissing();
