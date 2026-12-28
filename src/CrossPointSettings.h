@@ -724,6 +724,10 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   uint8_t swapLibraryFileBrowser = 0;
   bool supportsLibraryFileBrowserSwap() const { return uiTheme == MINIMAL || uiTheme == DASHBOARD; }
   bool isLibraryFileBrowserSwapped() const { return supportsLibraryFileBrowserSwap() && swapLibraryFileBrowser; }
+  // Bookshelf theme: group every series with 2+ books into its own Collections
+  // stack, from the book's own series metadata, even when its books sit in
+  // different folders.
+  uint8_t seriesCollections = 1;
   // Recently Opened layout in Library; keep the original raw values for older settings.
   uint8_t recentBooksView = RECENT_BOOKS_LIST;
   // UI scale (list fonts + row heights); touch boards default one step larger

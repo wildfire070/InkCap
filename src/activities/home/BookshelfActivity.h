@@ -12,6 +12,7 @@
 #include "activities/Activity.h"
 #include "components/HomeCoverCache.h"
 #include "components/OptionLabels.h"
+#include "components/media/cover-grid.h"
 
 // Bookshelf home theme: a fixed Recent/Home tab pair -- matching
 // girlwithakeyboard/crosspoint-bookshelf's real default architecture (its own
@@ -55,31 +56,50 @@ class BookshelfActivity final : public Activity {
 #endif
 
  private:
-  enum class HomeTab : uint8_t { Recent, Home };
+  enum class HomeTab : uint8_t { Recent, Home, Collections };
 
   struct ShelfRow {
     RecentBook book;
     std::string folder;  // Home tab only: top-level folder name, for section headings
   };
 
-  using UiApp = freeink::ui::FreeInkApp<28, 3>;
+  // Every series with 2+ books, from the book's own series metadata (not
+  // folder membership) -- shown on the Collections tab as a stack, matching
+  // girlwithakeyboard/crosspoint-bookshelf's Series-as-Collections feature.
+  struct SeriesGroup {
+    std::string name;
+    std::vector<RecentBook> books;            // series order; unknown-position books trail, title order
+    std::vector<std::string> positionLabels;  // "1" / "3.5" / "" (unknown), aligned with books
+  };
+
+  // 2nd template arg is MaxHandlers: Tab/Row/Featured/Grid, one each.
+  using UiApp = freeink::ui::FreeInkApp<28, 4>;
 
   static void listScreen(UiApp::ScreenType& screen, void* user);
   static void onTabEvent(const freeink::ui::ActionEvent& event, void* user);
   static void onRowEvent(const freeink::ui::ActionEvent& event, void* user);
   static void onFeaturedEvent(const freeink::ui::ActionEvent& event, void* user);
   static void onHeaderEvent(const freeink::ui::ActionEvent& event, void* user);
+  static void onGridEvent(const freeink::ui::ActionEvent& event, void* user);
   static void provideRow(void* user, uint16_t row, freeink::ui::ListItem& item);
+  static freeink::ui::CoverGridItem provideGridItem(uint16_t index, void* user);
+  static bool gridCoverPainter(freeink::ui::DrawTarget& target, freeink::ui::Rect rect,
+                               const freeink::ui::CoverGridItem& item, uint16_t index, void* user);
 
   void buildScreen(UiApp::ScreenType& screen);
   freeink::ui::Rect drawTabs(UiApp::ScreenType& screen, freeink::ui::Rect rect);
   freeink::ui::Rect drawFeatured(UiApp::ScreenType& screen, freeink::ui::Rect rect);
   bool paintFeaturedCover(freeink::ui::DrawTarget& target, freeink::ui::Rect rect, size_t index);
   void drawPreviewCard(UiApp::ScreenType& screen, freeink::ui::Rect rect);
+  void drawCollections(UiApp::ScreenType& screen);
+  void drawStackVisual(freeink::ui::Rect cover, const SeriesGroup& group, size_t slot);
+  void drawSeriesPositionBadge(freeink::ui::Rect cover, const std::string& label);
 
   bool ensureIndexReady();
   void rebuildRows();
+  void rebuildSeriesGroups();
   int rowCount() const { return static_cast<int>(spineBooks.size()); }
+  int gridItemCount() const;
   bool readRow(int row, RecentBook& out);
   static bool isPinned(const std::string& path);
   bool isCurrentlyReading(const std::string& path) const;
@@ -87,6 +107,7 @@ class BookshelfActivity final : public Activity {
   void openBook(const std::string& path);
   void handleRowTap(int row);
   void handleFeaturedTap(int index);
+  void handleGridTap(int index);
   void showBookActionMenu(const std::string& path, const std::string& title, bool isRecent);
   void reloadAfterBookAction();
   void openFileBrowser();
@@ -117,6 +138,13 @@ class BookshelfActivity final : public Activity {
   bool showSelection = false;
   int selection = 0;
   int topIndex = 0;
+
+  std::vector<SeriesGroup> seriesGroups;  // Collections tab: every qualifying series, name order
+  int openSeriesGroup = -1;  // -1 = Collections grid of stacks; >=0 = drilled into that group's books
+  // CoverGridProps::topIndex and the badge TextStyle, read by the static cover
+  // painter -- it has no other way to reach the current draw call's state.
+  uint16_t gridTopIndex = 0;
+  freeink::ui::TextStyle gridBadgeText{};
 
   std::string pathScratch;
   std::unique_ptr<uint32_t[]> folderOffsets;

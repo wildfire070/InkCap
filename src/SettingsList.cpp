@@ -146,6 +146,8 @@ void forEachBaseSetting(SettingVisitor visitor, void* context) {
          .category = StrId::STR_CAT_DISPLAY},
         toggle(StrId::STR_SWAP_LIBRARY_FILE_BROWSER, &CrossPointSettings::swapLibraryFileBrowser,
                "swapLibraryFileBrowser", StrId::STR_CAT_DISPLAY),
+        toggle(StrId::STR_SERIES_COLLECTIONS, &CrossPointSettings::seriesCollections, "seriesCollections",
+               StrId::STR_CAT_DISPLAY),
         {.name = StrId::STR_UI_SCALE,
          .type = SettingType::ENUM,
          .field = &CrossPointSettings::uiScale,

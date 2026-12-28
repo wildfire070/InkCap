@@ -28,9 +28,12 @@ namespace {
 constexpr fui::ActionId ACTION_TAB = 1;
 constexpr fui::ActionId ACTION_ROW = 2;
 constexpr fui::ActionId ACTION_FEATURED = 3;
+constexpr fui::ActionId ACTION_GRID = 4;
 constexpr int16_t TAB_BAR_HEIGHT = 44;
 constexpr int16_t FEATURED_HEIGHT = 140;
 constexpr int16_t PREVIEW_HEIGHT = 96;
+constexpr int16_t SERIES_HEADER_HEIGHT = 32;
+constexpr int GRID_COLUMNS = 3;
 // Values on top of the two real tab values (HomeTab::Recent=0, HomeTab::Home=1)
 // in the tab bar, for the two trailing navigation tabs (Files, Settings) that
 // ride the same TabBarProps row.
@@ -49,6 +52,31 @@ bool bookIsPinned(const std::string& path) {
   const auto& books = RECENT_BOOKS.getBooks();
   const auto it = std::find_if(books.begin(), books.end(), [&path](const RecentBook& b) { return b.path == path; });
   return it != books.end() && it->pinned;
+}
+
+// A real cover thumbnail only ever exists for a book RecentBooksStore already
+// knows about (opened, pinned, or previously shown in a cover-bearing grid) --
+// matching LibraryActivity's own recentBookForPath()/loadGridCover() precedent.
+// A book that has never been opened shows the generic placeholder instead,
+// the same accepted limitation every other cover-bearing browse screen has.
+const RecentBook* recentBookForPath(const std::string& path) {
+  const auto& books = RECENT_BOOKS.getBooks();
+  const auto it = std::find_if(books.begin(), books.end(), [&path](const RecentBook& b) { return b.path == path; });
+  return it == books.end() ? nullptr : &*it;
+}
+
+// "4" for a whole-number position, "3.5" for a fractional one -- never rounds,
+// so distinct books at e.g. 3.5 and 4.0 never collide onto the same badge
+// (the exact bug NextBookFinder's own float-precision series lookup exists to
+// avoid, see CLAUDE.md).
+std::string formatSeriesPosition(const float position) {
+  char buf[16];
+  if (position == static_cast<float>(static_cast<int>(position))) {
+    snprintf(buf, sizeof(buf), "%d", static_cast<int>(position));
+  } else {
+    snprintf(buf, sizeof(buf), "%.1f", static_cast<double>(position));
+  }
+  return buf;
 }
 }  // namespace
 
@@ -70,6 +98,7 @@ void BookshelfActivity::onEnter() {
     app.on(ACTION_TAB, &BookshelfActivity::onTabEvent, this);
     app.on(ACTION_ROW, &BookshelfActivity::onRowEvent, this);
     app.on(ACTION_FEATURED, &BookshelfActivity::onFeaturedEvent, this);
+    app.on(ACTION_GRID, &BookshelfActivity::onGridEvent, this);
     app.setScreen(&BookshelfActivity::listScreen, this);
   }
   indexReady = false;
@@ -154,6 +183,75 @@ void BookshelfActivity::rebuildRows() {
   if (!featured.empty()) coverCache.begin();
 }
 
+void BookshelfActivity::rebuildSeriesGroups() {
+  seriesGroups.clear();
+  openSeriesGroup = -1;
+  coverCache.invalidate();
+  if (!SETTINGS.seriesCollections || !ensureIndexReady()) return;
+  if (!MemoryBudget::hasHeap(MemoryBudget::snapshot(), HOME_WALK_MIN_FREE_HEAP, HOME_WALK_MIN_MAX_ALLOC_HEAP)) {
+    LOG_ERR("BOOKSHELF", "Skipping Collections walk: heap too tight");
+    return;
+  }
+
+  struct Candidate {
+    std::string series;
+    RecentBook book;
+    float position = 0.0f;
+    bool hasPosition = false;
+  };
+  std::vector<Candidate> candidates;
+
+  const uint16_t total = index.bookCount();
+  std::string title;
+  std::string author;
+  std::string seriesScratch;
+  for (uint16_t row = 0; row < total && candidates.size() < MAX_HOME_BOOKS; ++row) {
+    if ((row & 31) == 31) delay(1);
+    const uint16_t ordinal = index.ordinalForRow(library::SortOrder::SeriesAsc, row);
+    library::ClixRecord record{};
+    if (ordinal == UINT16_MAX || !index.readRecord(ordinal, record)) continue;
+    if (!index.readSeries(record, seriesScratch) || seriesScratch.empty()) continue;
+    if (!index.readPath(record, pathScratch)) continue;
+    if (!index.readDisplayText(record, title, author)) continue;
+    uint32_t positionBits = library::CLIX_UNKNOWN_SERIES_POSITION;
+    const bool hasPosition =
+        index.readSeriesPosition(record, positionBits) && positionBits != library::CLIX_UNKNOWN_SERIES_POSITION;
+    RecentBook book;
+    book.path = pathScratch;
+    book.title = title;
+    book.author = author;
+    book.pinned = bookIsPinned(pathScratch);
+    candidates.push_back({seriesScratch, std::move(book), hasPosition ? library::decodeSeriesPosition(positionBits) : 0.0f,
+                          hasPosition});
+  }
+
+  // Sort once by (series, known-position-first, position-or-title); a single
+  // contiguous-run pass below then builds each group in its final book order,
+  // the same stable-sort-then-boundary-detect trick rebuildRows() already uses
+  // for folder sections.
+  std::stable_sort(candidates.begin(), candidates.end(), [](const Candidate& a, const Candidate& b) {
+    if (a.series != b.series) return a.series < b.series;
+    if (a.hasPosition != b.hasPosition) return a.hasPosition > b.hasPosition;
+    if (a.hasPosition) return a.position < b.position;
+    return a.book.title < b.book.title;
+  });
+  for (auto& c : candidates) {
+    if (seriesGroups.empty() || seriesGroups.back().name != c.series) {
+      seriesGroups.push_back(SeriesGroup{c.series, {}, {}});
+    }
+    seriesGroups.back().positionLabels.push_back(c.hasPosition ? formatSeriesPosition(c.position) : std::string());
+    seriesGroups.back().books.push_back(std::move(c.book));
+  }
+  seriesGroups.erase(
+      std::remove_if(seriesGroups.begin(), seriesGroups.end(), [](const SeriesGroup& g) { return g.books.size() < 2; }),
+      seriesGroups.end());
+  std::sort(seriesGroups.begin(), seriesGroups.end(),
+           [](const SeriesGroup& a, const SeriesGroup& b) { return a.name < b.name; });
+
+  coverCache.invalidate();
+  if (!seriesGroups.empty()) coverCache.begin();
+}
+
 bool BookshelfActivity::readRow(const int row, RecentBook& out) {
   if (row < 0 || row >= static_cast<int>(spineBooks.size())) return false;
   out = spineBooks[static_cast<size_t>(row)].book;
@@ -173,7 +271,12 @@ void BookshelfActivity::switchTab(const HomeTab tab) {
   selection = 0;
   topIndex = 0;
   showSelection = false;
-  rebuildRows();
+  openSeriesGroup = -1;
+  if (tab == HomeTab::Collections) {
+    rebuildSeriesGroups();
+  } else {
+    rebuildRows();
+  }
   requestUpdate();
 }
 
@@ -348,8 +451,19 @@ void BookshelfActivity::onTabEvent(const fui::ActionEvent& event, void* user) {
     self->openFileBrowser();
   } else if (event.value == TAB_VALUE_SETTINGS_OFFSET) {
     activityManager.pushActivity(makeUniqueNoThrow<SettingsActivity>(self->renderer, self->mappedInput));
+  } else if (event.value == static_cast<int16_t>(HomeTab::Collections) && self->currentTab == HomeTab::Collections &&
+            self->openSeriesGroup >= 0) {
+    // Already on Collections and drilled into one series: tapping the tab
+    // again backs out to the stacks grid instead of being the usual no-op
+    // switchTab() gives an already-selected tab.
+    self->openSeriesGroup = -1;
+    self->requestUpdate();
+  } else if (event.value == static_cast<int16_t>(HomeTab::Home)) {
+    self->switchTab(HomeTab::Home);
+  } else if (event.value == static_cast<int16_t>(HomeTab::Collections)) {
+    self->switchTab(HomeTab::Collections);
   } else {
-    self->switchTab(event.value == static_cast<int16_t>(HomeTab::Home) ? HomeTab::Home : HomeTab::Recent);
+    self->switchTab(HomeTab::Recent);
   }
 }
 
@@ -378,6 +492,64 @@ void BookshelfActivity::onFeaturedEvent(const fui::ActionEvent& event, void* use
   }
 }
 
+void BookshelfActivity::onGridEvent(const fui::ActionEvent& event, void* user) {
+  auto* self = static_cast<BookshelfActivity*>(user);
+  if (event.longPress) return;  // no long-press menu on stacks/series books yet
+  self->handleGridTap(event.value);
+}
+
+int BookshelfActivity::gridItemCount() const {
+  if (openSeriesGroup >= 0 && openSeriesGroup < static_cast<int>(seriesGroups.size())) {
+    return static_cast<int>(seriesGroups[static_cast<size_t>(openSeriesGroup)].books.size());
+  }
+  return static_cast<int>(seriesGroups.size());
+}
+
+void BookshelfActivity::handleGridTap(const int index) {
+  if (openSeriesGroup < 0) {
+    if (index < 0 || index >= static_cast<int>(seriesGroups.size())) return;
+    openSeriesGroup = index;
+    requestUpdate();
+    return;
+  }
+  const auto& group = seriesGroups[static_cast<size_t>(openSeriesGroup)];
+  if (index < 0 || index >= static_cast<int>(group.books.size())) return;
+  openBook(group.books[static_cast<size_t>(index)].path);
+}
+
+fui::CoverGridItem BookshelfActivity::provideGridItem(const uint16_t index, void* user) {
+  auto* self = static_cast<BookshelfActivity*>(user);
+  fui::CoverGridItem item;
+  item.actionValue = static_cast<int16_t>(index);
+  if (self->openSeriesGroup >= 0 && self->openSeriesGroup < static_cast<int>(self->seriesGroups.size())) {
+    const auto& group = self->seriesGroups[static_cast<size_t>(self->openSeriesGroup)];
+    if (index < group.books.size()) item.title = group.books[index].title.c_str();
+  } else if (index < self->seriesGroups.size()) {
+    item.title = self->seriesGroups[index].name.c_str();
+  }
+  return item;
+}
+
+bool BookshelfActivity::gridCoverPainter(fui::DrawTarget&, const fui::Rect rect, const fui::CoverGridItem&,
+                                         const uint16_t index, void* user) {
+  auto* self = static_cast<BookshelfActivity*>(user);
+  const size_t slot = static_cast<size_t>(index - self->gridTopIndex);
+  if (self->openSeriesGroup >= 0 && self->openSeriesGroup < static_cast<int>(self->seriesGroups.size())) {
+    const auto& group = self->seriesGroups[static_cast<size_t>(self->openSeriesGroup)];
+    if (index >= group.books.size()) return false;
+    const auto& book = group.books[index];
+    const auto* recent = recentBookForPath(book.path);
+    const std::string thumbPath =
+        recent ? UITheme::getCoverThumbPath(recent->coverBmpPath, rect.width, rect.height, false) : std::string();
+    self->coverCache.paint(rect, slot, thumbPath);
+    self->drawSeriesPositionBadge(rect, group.positionLabels[index]);
+    return true;
+  }
+  if (index >= self->seriesGroups.size()) return false;
+  self->drawStackVisual(rect, self->seriesGroups[index], slot);
+  return true;
+}
+
 void BookshelfActivity::provideRow(void* user, const uint16_t row, fui::ListItem& item) {
   auto* self = static_cast<BookshelfActivity*>(user);
   if (row >= self->spineBooks.size()) {
@@ -402,7 +574,7 @@ void BookshelfActivity::provideRow(void* user, const uint16_t row, fui::ListItem
 }
 
 fui::Rect BookshelfActivity::drawTabs(UiApp::ScreenType& screen, fui::Rect rect) {
-  std::array<fui::TabItem, 4> tabItems{};
+  std::array<fui::TabItem, 5> tabItems{};
   int count = 0;
   tabItems[count].label = tr(STR_LIBRARY_RECENTLY_OPENED);
   tabItems[count].value = static_cast<int16_t>(HomeTab::Recent);
@@ -411,6 +583,10 @@ fui::Rect BookshelfActivity::drawTabs(UiApp::ScreenType& screen, fui::Rect rect)
   tabItems[count].label = tr(STR_HOME);
   tabItems[count].value = static_cast<int16_t>(HomeTab::Home);
   tabItems[count].selected = currentTab == HomeTab::Home;
+  ++count;
+  tabItems[count].label = tr(STR_COLLECTIONS);
+  tabItems[count].value = static_cast<int16_t>(HomeTab::Collections);
+  tabItems[count].selected = currentTab == HomeTab::Collections;
   ++count;
   tabItems[count].value = TAB_VALUE_FILES_OFFSET;
   tabItems[count].icon = fui::bitmapFromIcon(icon_folder_32);
@@ -491,6 +667,92 @@ void BookshelfActivity::drawPreviewCard(UiApp::ScreenType& screen, fui::Rect rec
   }
 }
 
+void BookshelfActivity::drawStackVisual(const fui::Rect cover, const SeriesGroup& group, const size_t slot) {
+  // Two faint, dithered covers peeking out behind the real one, plus a count
+  // badge -- matching upstream's drawGridStack(), adapted to this codebase's
+  // own GfxRenderer primitives rather than its independently-forked renderer.
+  for (int k = 2; k >= 1; --k) {
+    const int o = k * 4;
+    renderer.fillRectDither(cover.x + o, cover.y + o, cover.width, cover.height, Color::LightGray);
+    renderer.drawRect(cover.x + o, cover.y + o, cover.width, cover.height, true);
+  }
+  renderer.fillRect(cover.x, cover.y, cover.width, cover.height, false);
+  const auto* recent = group.books.empty() ? nullptr : recentBookForPath(group.books.front().path);
+  const std::string thumbPath =
+      recent ? UITheme::getCoverThumbPath(recent->coverBmpPath, cover.width, cover.height, false) : std::string();
+  coverCache.paint(cover, slot, thumbPath);
+  renderer.drawRect(cover.x, cover.y, cover.width, cover.height, true);
+
+  char label[12];
+  snprintf(label, sizeof(label), "\xC3\x97%u", static_cast<unsigned>(group.books.size()));
+  const int lh = uiTarget.lineHeight(gridBadgeText.font);
+  const int tw = uiTarget.measureText(gridBadgeText.font, label, gridBadgeText).width + 10;
+  const int bx = cover.x + cover.width - tw + 4;
+  const int by = cover.y - 4;
+  renderer.fillRoundedRect(bx, by, tw, lh + 4, 5, Color::White);
+  renderer.drawRoundedRect(bx, by, tw, lh + 4, 1, 5, true);
+  auto badge = gridBadgeText;
+  badge.align = fui::TextAlign::Center;
+  uiTarget.text(fui::Rect{static_cast<int16_t>(bx), static_cast<int16_t>(by + 2), static_cast<int16_t>(tw),
+                         static_cast<int16_t>(lh)},
+               label, badge);
+}
+
+void BookshelfActivity::drawSeriesPositionBadge(const fui::Rect cover, const std::string& label) {
+  if (label.empty()) return;
+  const int lh = uiTarget.lineHeight(gridBadgeText.font);
+  const int tw = uiTarget.measureText(gridBadgeText.font, label.c_str(), gridBadgeText).width + 10;
+  const int bx = cover.x + 4;
+  const int by = cover.y + 4;
+  renderer.fillRoundedRect(bx, by, tw, lh + 4, 5, Color::White);
+  renderer.drawRoundedRect(bx, by, tw, lh + 4, 1, 5, true);
+  auto badge = gridBadgeText;
+  badge.align = fui::TextAlign::Center;
+  uiTarget.text(fui::Rect{static_cast<int16_t>(bx), static_cast<int16_t>(by + 2), static_cast<int16_t>(tw),
+                         static_cast<int16_t>(lh)},
+               label.c_str(), badge);
+}
+
+void BookshelfActivity::drawCollections(UiApp::ScreenType& screen) {
+  const auto& theme = screen.theme();
+  const int count = gridItemCount();
+  if (count == 0) {
+    screen.centeredText(tr(STR_COLLECTIONS_EMPTY), theme.bodyText);
+    return;
+  }
+  if (openSeriesGroup >= 0 && openSeriesGroup < static_cast<int>(seriesGroups.size())) {
+    const auto& group = seriesGroups[static_cast<size_t>(openSeriesGroup)];
+    const auto headerRect = screen.takeTop(SERIES_HEADER_HEIGHT, theme.spaceSm);
+    char caption[128];
+    snprintf(caption, sizeof(caption), "%s \xC2\xB7 %u book%s", group.name.c_str(),
+             static_cast<unsigned>(group.books.size()), group.books.size() == 1 ? "" : "s");
+    auto headerText = theme.bodyText;
+    headerText.bold = true;
+    headerText.maxLines = 1;
+    screen.target().text(headerRect, caption, headerText);
+  }
+
+  coverCache.prepare();
+  gridBadgeText = theme.smallText;
+
+  fui::CoverGridProps grid;
+  grid.itemProvider = &BookshelfActivity::provideGridItem;
+  grid.itemProviderUserData = this;
+  grid.count = static_cast<uint16_t>(count);
+  grid.topIndex = 0;  // v1: first page only -- scroll/paging is a follow-up
+  grid.action = ACTION_GRID;
+  grid.inputMask = fui::InputTouch;
+  grid.columns = GRID_COLUMNS;
+  grid.titleText = theme.smallText;
+  grid.titleText.maxLines = 1;
+  grid.coverPainter = &BookshelfActivity::gridCoverPainter;
+  grid.coverPainterUserData = this;
+  const auto bodyRect = screen.body();
+  fui::fitCoverGrid(bodyRect, count, screen.target().lineHeight(grid.titleText.font), 200, grid);
+  gridTopIndex = grid.topIndex;
+  fui::coverGrid(screen.frame(), bodyRect, grid);
+}
+
 void BookshelfActivity::buildScreen(UiApp::ScreenType& screen) {
   const auto& theme = screen.theme();
   const auto safe = UITheme::getInstance().getScreenSafeArea(renderer, !BoardConfig::hasTouch());
@@ -507,6 +769,13 @@ void BookshelfActivity::buildScreen(UiApp::ScreenType& screen) {
 
   const auto tabRect = screen.takeTop(TAB_BAR_HEIGHT, theme.spaceSm);
   drawTabs(screen, tabRect);
+
+  if (currentTab == HomeTab::Collections) {
+    drawCollections(screen);
+    GUI.drawHeader(renderer, UITheme::getHeaderRect(renderer, UITheme::getInstance().getMetrics().homeTopPadding),
+                   nullptr);
+    return;
+  }
 
   if (spineBooks.empty() && featured.empty()) {
     screen.centeredText(currentTab == HomeTab::Recent ? tr(STR_NO_RECENT_BOOKS) : tr(STR_LIBRARY_EMPTY),
