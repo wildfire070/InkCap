@@ -212,6 +212,19 @@ void BookshelfActivity::rebuildSeriesGroups() {
   };
   std::vector<Candidate> candidates;
 
+  // Same bounded-walk setup rebuildRows()/availableFoldersForNewTab() already
+  // use: without it, readPath()'s 2-arg overload rescans the folder table
+  // from folder 0 on every single call, making this whole loop's path-
+  // resolution cost scale with folderCount per candidate instead of a small,
+  // checkpoint-bounded constant -- real on a library with many folders and
+  // many series books, not just theoretical (found via a full source read of
+  // LibraryIndexFile.cpp, not assumed). Falls back to the unbounded 2-arg
+  // call only if checkpoints can't be built at all (e.g. no folders).
+  auto folderCheckpointOffsets = makeUniqueNoThrow<uint32_t[]>(library::LibraryIndexFile::FOLDER_CHECKPOINT_COUNT);
+  uint16_t folderCheckpointStride = 0;
+  const bool haveFolderCheckpoints =
+      folderCheckpointOffsets && index.buildFolderCheckpoints(folderCheckpointOffsets.get(), folderCheckpointStride);
+
   const uint16_t total = index.bookCount();
   std::string title;
   std::string author;
@@ -222,7 +235,10 @@ void BookshelfActivity::rebuildSeriesGroups() {
     library::ClixRecord record{};
     if (ordinal == UINT16_MAX || !index.readRecord(ordinal, record)) continue;
     if (!index.readSeries(record, seriesScratch) || seriesScratch.empty()) continue;
-    if (!index.readPath(record, pathScratch)) continue;
+    const bool pathOk = haveFolderCheckpoints
+                            ? index.readPath(record, pathScratch, folderCheckpointOffsets.get(), folderCheckpointStride)
+                            : index.readPath(record, pathScratch);
+    if (!pathOk) continue;
     if (!index.readDisplayText(record, title, author)) continue;
     uint32_t positionBits = library::CLIX_UNKNOWN_SERIES_POSITION;
     const bool hasPosition =
@@ -289,6 +305,16 @@ void BookshelfActivity::rebuildSingleSeriesGroup(const std::string& seriesKey) {
   };
   std::vector<Candidate> candidates;
 
+  // Same bounded-walk setup as rebuildSeriesGroups() -- the series filter
+  // above keeps this one small in practice (one series' worth of books, not
+  // the whole library), but there's no reason to pay readPath()'s unbounded
+  // from-folder-0 rescan here either when the cheap checkpoint table is
+  // already the established way to avoid it.
+  auto folderCheckpointOffsets = makeUniqueNoThrow<uint32_t[]>(library::LibraryIndexFile::FOLDER_CHECKPOINT_COUNT);
+  uint16_t folderCheckpointStride = 0;
+  const bool haveFolderCheckpoints =
+      folderCheckpointOffsets && index.buildFolderCheckpoints(folderCheckpointOffsets.get(), folderCheckpointStride);
+
   const uint16_t total = index.bookCount();
   std::string title;
   std::string author;
@@ -299,7 +325,10 @@ void BookshelfActivity::rebuildSingleSeriesGroup(const std::string& seriesKey) {
     library::ClixRecord record{};
     if (ordinal == UINT16_MAX || !index.readRecord(ordinal, record)) continue;
     if (!index.readSeries(record, seriesScratch) || seriesScratch != seriesKey) continue;
-    if (!index.readPath(record, pathScratch)) continue;
+    const bool pathOk = haveFolderCheckpoints
+                            ? index.readPath(record, pathScratch, folderCheckpointOffsets.get(), folderCheckpointStride)
+                            : index.readPath(record, pathScratch);
+    if (!pathOk) continue;
     if (!index.readDisplayText(record, title, author)) continue;
     uint32_t positionBits = library::CLIX_UNKNOWN_SERIES_POSITION;
     const bool hasPosition =
