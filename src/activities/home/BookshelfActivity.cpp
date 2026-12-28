@@ -36,11 +36,13 @@ constexpr int16_t PREVIEW_HEIGHT = 96;
 constexpr int16_t SERIES_HEADER_HEIGHT = 32;
 constexpr int16_t PAGE_INDICATOR_HEIGHT = 28;
 constexpr int GRID_COLUMNS = 3;
-// Values on top of the two real tab values (HomeTab::Recent=0, HomeTab::Home=1)
-// in the tab bar, for the two trailing navigation tabs (Files, Settings) that
-// ride the same TabBarProps row.
-constexpr int TAB_VALUE_FILES_OFFSET = 1000;
-constexpr int TAB_VALUE_SETTINGS_OFFSET = 1001;
+// A trailing, non-content slot on the same TabBarProps row as the real tabs
+// (whose own values are plain indices into the tabs vector, 0..size()-1, so
+// this sits well outside that range): "Menu" opens a dropdown with Add Tab /
+// Browse Files / Settings -- replacing the old direct Files/Settings
+// icon-tabs, and folding the add-folder-tab picker in too rather than
+// giving it its own tab-bar slot (see drawTabs()'s own comment for why).
+constexpr int TAB_VALUE_MENU = 1001;
 
 // Conservative next to upstream's own 2000-book PSRAM-backed cap
 // (BookshelfHomeUi::MAX_BOOKS): this list lives in plain heap as
@@ -108,8 +110,9 @@ void BookshelfActivity::onEnter() {
     app.setScreen(&BookshelfActivity::listScreen, this);
   }
   indexReady = false;
-  currentTab = HomeTab::Recent;
-  rebuildRows();
+  tabs = HOME_TABS.getTabs();
+  currentTabIndex = 0;
+  rebuildCurrentTabContent();
   requestUpdate();
 }
 
@@ -133,6 +136,7 @@ void BookshelfActivity::rebuildRows() {
   featured.clear();
   previewRow = -1;
 
+  const auto& activeTab = tabs[static_cast<size_t>(currentTabIndex)];
   const auto classify = [this](RecentBook&& book, std::string&& folder) {
     if (isCurrentlyReading(book.path) || book.pinned) {
       if (featured.size() < 4) featured.push_back(std::move(book));
@@ -141,7 +145,7 @@ void BookshelfActivity::rebuildRows() {
     spineBooks.push_back({std::move(book), std::move(folder)});
   };
 
-  if (currentTab == HomeTab::Recent) {
+  if (activeTab.source == HomeTabsStore::Source::Recent) {
     for (const auto& recent : RECENT_BOOKS.getBooks()) classify(RecentBook(recent), std::string());
     std::sort(spineBooks.begin(), spineBooks.end(),
              [](const ShelfRow& a, const ShelfRow& b) { return a.book.title < b.book.title; });
@@ -165,6 +169,7 @@ void BookshelfActivity::rebuildRows() {
           if (secondSlash == std::string::npos) continue;  // book sits at the card root: no shelf for it yet
           std::string folder = pathScratch.substr(1, secondSlash - 1);
           if (folder.empty() || folder.front() == '.') continue;
+          if (activeTab.source == HomeTabsStore::Source::Folder && folder != activeTab.folder) continue;
           if (!index.readDisplayText(record, title, author)) continue;
           RecentBook book;
           book.path = pathScratch;
@@ -258,6 +263,92 @@ void BookshelfActivity::rebuildSeriesGroups() {
   if (!seriesGroups.empty()) coverCache.begin();
 }
 
+// A pinned series (HomeTabsStore::Source::PinnedSeries): the exact same
+// drill-down a Collections stack opens into, just permanently -- seriesGroups
+// ends up holding exactly one group, with openSeriesGroup forced to 0, so
+// drawCollections()/handleGridTap()/handleGridLongPress() all work unchanged
+// (none of them special-case where openSeriesGroup>=0 came from). Left empty
+// (openSeriesGroup stays -1) if the series was renamed or shrank below 2
+// books since it was pinned -- drawCollections()'s own gridItemCount()==0
+// branch already shows STR_COLLECTIONS_EMPTY for that, same as a real
+// Collections tab with no qualifying series at all.
+void BookshelfActivity::rebuildSingleSeriesGroup(const std::string& seriesKey) {
+  seriesGroups.clear();
+  openSeriesGroup = -1;
+  coverCache.invalidate();
+  if (seriesKey.empty() || !ensureIndexReady()) return;
+  if (!MemoryBudget::hasHeap(MemoryBudget::snapshot(), HOME_WALK_MIN_FREE_HEAP, HOME_WALK_MIN_MAX_ALLOC_HEAP)) {
+    LOG_ERR("BOOKSHELF", "Skipping pinned-series walk: heap too tight");
+    return;
+  }
+
+  struct Candidate {
+    RecentBook book;
+    float position = 0.0f;
+    bool hasPosition = false;
+  };
+  std::vector<Candidate> candidates;
+
+  const uint16_t total = index.bookCount();
+  std::string title;
+  std::string author;
+  std::string seriesScratch;
+  for (uint16_t row = 0; row < total && candidates.size() < MAX_HOME_BOOKS; ++row) {
+    if ((row & 31) == 31) delay(1);
+    const uint16_t ordinal = index.ordinalForRow(library::SortOrder::SeriesAsc, row);
+    library::ClixRecord record{};
+    if (ordinal == UINT16_MAX || !index.readRecord(ordinal, record)) continue;
+    if (!index.readSeries(record, seriesScratch) || seriesScratch != seriesKey) continue;
+    if (!index.readPath(record, pathScratch)) continue;
+    if (!index.readDisplayText(record, title, author)) continue;
+    uint32_t positionBits = library::CLIX_UNKNOWN_SERIES_POSITION;
+    const bool hasPosition =
+        index.readSeriesPosition(record, positionBits) && positionBits != library::CLIX_UNKNOWN_SERIES_POSITION;
+    RecentBook book;
+    book.path = pathScratch;
+    book.title = title;
+    book.author = author;
+    book.pinned = bookIsPinned(pathScratch);
+    candidates.push_back({std::move(book), hasPosition ? library::decodeSeriesPosition(positionBits) : 0.0f,
+                          hasPosition});
+  }
+  if (candidates.size() < 2) return;
+
+  std::stable_sort(candidates.begin(), candidates.end(), [](const Candidate& a, const Candidate& b) {
+    if (a.hasPosition != b.hasPosition) return a.hasPosition > b.hasPosition;
+    if (a.hasPosition) return a.position < b.position;
+    return a.book.title < b.book.title;
+  });
+
+  SeriesGroup group{seriesKey, SERIES_NAME_OVERRIDES.displayNameFor(seriesKey), {}, {}};
+  for (auto& c : candidates) {
+    group.positionLabels.push_back(c.hasPosition ? formatSeriesPosition(c.position) : std::string());
+    group.books.push_back(std::move(c.book));
+  }
+  seriesGroups.push_back(std::move(group));
+  openSeriesGroup = 0;
+
+  coverCache.invalidate();
+  coverCache.begin();
+}
+
+void BookshelfActivity::rebuildCurrentTabContent() {
+  const auto& t = tabs[static_cast<size_t>(currentTabIndex)];
+  switch (t.source) {
+    case HomeTabsStore::Source::Collections:
+      rebuildSeriesGroups();
+      break;
+    case HomeTabsStore::Source::PinnedSeries:
+      rebuildSingleSeriesGroup(t.series);
+      break;
+    case HomeTabsStore::Source::Home:
+    case HomeTabsStore::Source::Recent:
+    case HomeTabsStore::Source::Folder:
+      rebuildRows();
+      break;
+  }
+}
+
 bool BookshelfActivity::readRow(const int row, RecentBook& out) {
   if (row < 0 || row >= static_cast<int>(spineBooks.size())) return false;
   out = spineBooks[static_cast<size_t>(row)].book;
@@ -271,19 +362,15 @@ bool BookshelfActivity::isCurrentlyReading(const std::string& path) const {
   return !books.empty() && books.front().path == path;
 }
 
-void BookshelfActivity::switchTab(const HomeTab tab) {
-  if (tab == currentTab) return;
-  currentTab = tab;
+void BookshelfActivity::switchTab(const int index) {
+  if (index < 0 || index >= static_cast<int>(tabs.size()) || index == currentTabIndex) return;
+  currentTabIndex = index;
   selection = 0;
   topIndex = 0;
   showSelection = false;
   openSeriesGroup = -1;
   gridPage = 0;
-  if (tab == HomeTab::Collections) {
-    rebuildSeriesGroups();
-  } else {
-    rebuildRows();
-  }
+  rebuildCurrentTabContent();
   requestUpdate();
 }
 
@@ -314,7 +401,13 @@ void BookshelfActivity::handleRowTap(const int row) {
 }
 
 void BookshelfActivity::reloadAfterBookAction() {
-  rebuildRows();
+  // Reachable from a Collections/PinnedSeries drill-down's own long-press too
+  // (handleGridLongPress() -> showBookActionMenu()), not just a Spines row --
+  // a blind rebuildRows() there would leave seriesGroups/openSeriesGroup
+  // stale (drawCollections() reads those, never spineBooks/featured) until
+  // the tab was re-entered. rebuildCurrentTabContent() dispatches correctly
+  // either way.
+  rebuildCurrentTabContent();
   requestUpdate();
 }
 
@@ -435,8 +528,9 @@ void BookshelfActivity::loop() {
   if (RenderLock::peek()) return;
   RenderLock lock(RenderLock::Mode::Try);
   if (!lock.ownsLock()) return;
-  if (stackMenuPopup.handleInput(mappedInput, [this] { requestUpdate(); })) return;
-  if (currentTab == HomeTab::Collections) {
+  if (optionsPopup.handleInput(mappedInput, [this] { requestUpdate(); })) return;
+  const auto activeSource = tabs[static_cast<size_t>(currentTabIndex)].source;
+  if (activeSource == HomeTabsStore::Source::Collections || activeSource == HomeTabsStore::Source::PinnedSeries) {
     // The grid's own scroll indicator draws no touch target of its own (it's
     // purely a visual cue), so a swipe is the only way a touch-only device
     // reaches a later page -- matching HomeActivity's own paginated-menu
@@ -457,7 +551,7 @@ void BookshelfActivity::loop() {
 }
 
 void BookshelfActivity::render(RenderLock&&) {
-  if (stackMenuPopup.processRender(renderer, mappedInput)) return;
+  if (optionsPopup.processRender(renderer, mappedInput)) return;
   renderer.clearScreen();
   app.render();
   renderer.displayBuffer();
@@ -469,25 +563,30 @@ void BookshelfActivity::listScreen(UiApp::ScreenType& screen, void* user) {
 
 void BookshelfActivity::onTabEvent(const fui::ActionEvent& event, void* user) {
   auto* self = static_cast<BookshelfActivity*>(user);
-  if (event.value == TAB_VALUE_FILES_OFFSET) {
-    self->openFileBrowser();
-  } else if (event.value == TAB_VALUE_SETTINGS_OFFSET) {
-    activityManager.pushActivity(makeUniqueNoThrow<SettingsActivity>(self->renderer, self->mappedInput));
-  } else if (event.value == static_cast<int16_t>(HomeTab::Collections) && self->currentTab == HomeTab::Collections &&
-            self->openSeriesGroup >= 0) {
-    // Already on Collections and drilled into one series: tapping the tab
-    // again backs out to the stacks grid instead of being the usual no-op
-    // switchTab() gives an already-selected tab.
+  if (event.value == TAB_VALUE_MENU) {
+    self->showNavMenu();
+    return;
+  }
+  const int index = event.value;
+  if (index < 0 || index >= static_cast<int>(self->tabs.size())) return;
+  if (event.longPress) {
+    self->showTabEditor(index);
+    return;
+  }
+  const auto& t = self->tabs[static_cast<size_t>(index)];
+  if (index == self->currentTabIndex && t.source == HomeTabsStore::Source::Collections && self->openSeriesGroup >= 0) {
+    // Already on this Collections tab and drilled into one series: tapping
+    // the tab again backs out to the stacks grid instead of being the usual
+    // no-op switchTab() gives an already-selected tab. A PinnedSeries tab
+    // never reaches this -- rebuildSingleSeriesGroup() always leaves
+    // openSeriesGroup at 0 (or -1 on failure, with nothing to back out of
+    // either way), since it has no stacks grid to back out to.
     self->openSeriesGroup = -1;
     self->gridPage = 0;
     self->requestUpdate();
-  } else if (event.value == static_cast<int16_t>(HomeTab::Home)) {
-    self->switchTab(HomeTab::Home);
-  } else if (event.value == static_cast<int16_t>(HomeTab::Collections)) {
-    self->switchTab(HomeTab::Collections);
-  } else {
-    self->switchTab(HomeTab::Recent);
+    return;
   }
+  self->switchTab(index);
 }
 
 void BookshelfActivity::onRowEvent(const fui::ActionEvent& event, void* user) {
@@ -498,7 +597,8 @@ void BookshelfActivity::onRowEvent(const fui::ActionEvent& event, void* user) {
   RecentBook book;
   if (!self->readRow(event.value, book)) return;
   if (event.longPress) {
-    self->showBookActionMenu(book.path, book.title, self->currentTab == HomeTab::Recent);
+    const bool isRecent = self->tabs[static_cast<size_t>(self->currentTabIndex)].source == HomeTabsStore::Source::Recent;
+    self->showBookActionMenu(book.path, book.title, isRecent);
   } else {
     self->handleRowTap(event.value);
   }
@@ -509,7 +609,8 @@ void BookshelfActivity::onFeaturedEvent(const fui::ActionEvent& event, void* use
   if (event.longPress) {
     if (event.value < 0 || event.value >= static_cast<int>(self->featured.size())) return;
     const auto& book = self->featured[static_cast<size_t>(event.value)];
-    self->showBookActionMenu(book.path, book.title, self->currentTab == HomeTab::Recent);
+    const bool isRecent = self->tabs[static_cast<size_t>(self->currentTabIndex)].source == HomeTabsStore::Source::Recent;
+    self->showBookActionMenu(book.path, book.title, isRecent);
   } else {
     self->handleFeaturedTap(event.value);
   }
@@ -557,14 +658,28 @@ void BookshelfActivity::handleGridLongPress(const int index) {
 
 void BookshelfActivity::showStackMenu(const int groupIndex) {
   if (groupIndex < 0 || groupIndex >= static_cast<int>(seriesGroups.size())) return;
+  // Only ever reached from the real Collections tab's stacks grid
+  // (handleGridLongPress()'s own openSeriesGroup<0 guard) -- a pinned-series
+  // tab always shows its one group already drilled in, so it never has a
+  // stack tile to long-press here.
   const auto& group = seriesGroups[static_cast<size_t>(groupIndex)];
   const std::string key = group.name;
   const std::string title = group.displayName;
   std::vector<std::string> options = {std::string(tr(STR_RENAME))};
   if (SERIES_NAME_OVERRIDES.hasOverride(key)) options.emplace_back(tr(STR_RESET_SERIES_NAME));
-  stackMenuPopup.show(title.c_str(), options, 0, [this, key](const int selected) {
+  const bool alreadyPinned = std::any_of(tabs.begin(), tabs.end(), [&key](const HomeTabsStore::TabDef& t) {
+    return t.source == HomeTabsStore::Source::PinnedSeries && t.series == key;
+  });
+  const bool canPin = !alreadyPinned && tabs.size() < HomeTabsStore::MAX_TABS;
+  const int pinOptionIndex = static_cast<int>(options.size());
+  if (canPin) options.emplace_back(tr(STR_PIN_AS_TAB));
+  optionsPopup.show(title.c_str(), options, 0, [this, key, pinOptionIndex, canPin](const int selected) {
     if (selected == 0) {
       promptRenameSeries(key);
+      return;
+    }
+    if (canPin && selected == pinOptionIndex) {
+      pinSeriesAsTab(key);
       return;
     }
     SERIES_NAME_OVERRIDES.resetOverride(key);
@@ -603,6 +718,27 @@ void BookshelfActivity::promptRenameSeries(const std::string& key) {
     applySeriesNameOverride(key);
     requestUpdate();
   });
+}
+
+void BookshelfActivity::pinSeriesAsTab(const std::string& seriesKey) {
+  if (seriesKey.empty() || tabs.size() >= HomeTabsStore::MAX_TABS) {
+    RenderLock lock(*this);
+    BookActions::drawToast(renderer, tr(STR_MAX_TABS_REACHED));
+    return;
+  }
+  const bool alreadyPinned = std::any_of(tabs.begin(), tabs.end(), [&seriesKey](const HomeTabsStore::TabDef& t) {
+    return t.source == HomeTabsStore::Source::PinnedSeries && t.series == seriesKey;
+  });
+  if (alreadyPinned) {
+    requestUpdate();
+    return;
+  }
+  tabs.push_back({HomeTabsStore::Source::PinnedSeries, "", "", seriesKey});
+  persistTabs();
+  // Stays on the Collections tab the pin was requested from -- the new tab
+  // appears in the bar, not auto-selected, so pinning several series in a
+  // row doesn't bounce you away from the stacks grid each time.
+  requestUpdate();
 }
 
 void BookshelfActivity::applySeriesNameOverride(const std::string& key) {
@@ -673,7 +809,8 @@ void BookshelfActivity::provideRow(void* user, const uint16_t row, fui::ListItem
     item.enabled = false;
     return;
   }
-  const bool isNewFolder = self->currentTab == HomeTab::Home && !self->spineBooks[row].folder.empty() &&
+  const bool isNewFolder = self->tabs[static_cast<size_t>(self->currentTabIndex)].source == HomeTabsStore::Source::Home &&
+                           !self->spineBooks[row].folder.empty() &&
                            (row == 0 || self->spineBooks[row - 1].folder != self->spineBooks[row].folder);
   self->rowScratch = self->spineBooks[row];
   item.label = self->rowScratch.book.title.c_str();
@@ -690,38 +827,42 @@ void BookshelfActivity::provideRow(void* user, const uint16_t row, fui::ListItem
 }
 
 fui::Rect BookshelfActivity::drawTabs(UiApp::ScreenType& screen, fui::Rect rect) {
-  std::array<fui::TabItem, 5> tabItems{};
-  int count = 0;
-  tabItems[count].label = tr(STR_LIBRARY_RECENTLY_OPENED);
-  tabItems[count].value = static_cast<int16_t>(HomeTab::Recent);
-  tabItems[count].selected = currentTab == HomeTab::Recent;
-  ++count;
-  tabItems[count].label = tr(STR_HOME);
-  tabItems[count].value = static_cast<int16_t>(HomeTab::Home);
-  tabItems[count].selected = currentTab == HomeTab::Home;
-  ++count;
-  tabItems[count].label = tr(STR_COLLECTIONS);
-  tabItems[count].value = static_cast<int16_t>(HomeTab::Collections);
-  tabItems[count].selected = currentTab == HomeTab::Collections;
-  ++count;
-  tabItems[count].value = TAB_VALUE_FILES_OFFSET;
-  tabItems[count].icon = fui::bitmapFromIcon(icon_folder_32);
-  ++count;
-  tabItems[count].value = TAB_VALUE_SETTINGS_OFFSET;
-  tabItems[count].icon = fui::bitmapFromIcon(icon_lyra_settings_32);
-  ++count;
+  // tabItem.label is a const char* into labelStorage -- safe only because
+  // fui::tabBar() below consumes every label synchronously (it draws text
+  // directly inside its own loop, unlike the list's rowProvider callback,
+  // which is why *that* one needs a persistent rowScratch member instead).
+  std::vector<std::string> labelStorage;
+  labelStorage.reserve(tabs.size());
+  std::vector<fui::TabItem> tabItems;
+  tabItems.reserve(tabs.size() + 2);
+  for (size_t i = 0; i < tabs.size(); ++i) {
+    labelStorage.push_back(tabLabel(tabs[i]));
+    fui::TabItem item;
+    item.label = labelStorage.back().c_str();
+    item.value = static_cast<int16_t>(i);
+    item.selected = static_cast<int>(i) == currentTabIndex;
+    tabItems.push_back(item);
+  }
+  // Add Tab lives in the Menu dropdown, not its own trailing slot -- a 5th
+  // textual slot (on top of Recent/Home/Collections/Menu) pushed the whole
+  // bar's ContentWidth layout past the screen width and into its EqualWidth
+  // fallback, truncating "Recently Opened"/"Collections" into illegible
+  // "Rece..."/"Colle..." (found via eink-qemu, not assumed).
+  fui::TabItem menuItem;
+  menuItem.label = tr(STR_MENU);
+  menuItem.value = TAB_VALUE_MENU;
+  tabItems.push_back(menuItem);
 
-  fui::TabBarProps tabs;
-  tabs.tabs = tabItems.data();
-  tabs.count = static_cast<uint8_t>(count);
-  tabs.layout = fui::TabBarLayout::ContentWidth;
-  tabs.action = ACTION_TAB;
-  tabs.inputMask = fui::InputTouch;
-  tabs.iconSize = 32;  // matches icon_folder_32 / icon_lyra_settings_32
-  tabs.gap = 4;
-  tabs.tabStyles.selected.background = fui::Paint::solid(fui::Color::Black);
-  tabs.tabStyles.selected.foreground = fui::Paint::solid(fui::Color::White);
-  fui::tabBar(screen.frame(), rect, tabs);
+  fui::TabBarProps tabsProps;
+  tabsProps.tabs = tabItems.data();
+  tabsProps.count = static_cast<uint8_t>(tabItems.size());
+  tabsProps.layout = fui::TabBarLayout::ContentWidth;
+  tabsProps.action = ACTION_TAB;
+  tabsProps.inputMask = fui::InputTouch | fui::InputLongPress;
+  tabsProps.gap = 4;
+  tabsProps.tabStyles.selected.background = fui::Paint::solid(fui::Color::Black);
+  tabsProps.tabStyles.selected.foreground = fui::Paint::solid(fui::Color::White);
+  fui::tabBar(screen.frame(), rect, tabsProps);
   return rect;
 }
 
@@ -942,7 +1083,8 @@ void BookshelfActivity::buildScreen(UiApp::ScreenType& screen) {
   const auto tabRect = screen.takeTop(TAB_BAR_HEIGHT, theme.spaceSm);
   drawTabs(screen, tabRect);
 
-  if (currentTab == HomeTab::Collections) {
+  const auto activeSource = tabs[static_cast<size_t>(currentTabIndex)].source;
+  if (activeSource == HomeTabsStore::Source::Collections || activeSource == HomeTabsStore::Source::PinnedSeries) {
     drawCollections(screen);
     GUI.drawHeader(renderer, UITheme::getHeaderRect(renderer, UITheme::getInstance().getMetrics().homeTopPadding),
                    nullptr);
@@ -950,8 +1092,10 @@ void BookshelfActivity::buildScreen(UiApp::ScreenType& screen) {
   }
 
   if (spineBooks.empty() && featured.empty()) {
-    screen.centeredText(currentTab == HomeTab::Recent ? tr(STR_NO_RECENT_BOOKS) : tr(STR_LIBRARY_EMPTY),
-                        theme.bodyText);
+    const char* emptyMessage = activeSource == HomeTabsStore::Source::Recent ? tr(STR_NO_RECENT_BOOKS)
+                               : activeSource == HomeTabsStore::Source::Folder ? tr(STR_FOLDER_EMPTY)
+                                                                               : tr(STR_LIBRARY_EMPTY);
+    screen.centeredText(emptyMessage, theme.bodyText);
     GUI.drawHeader(renderer, UITheme::getHeaderRect(renderer, UITheme::getInstance().getMetrics().homeTopPadding),
                    nullptr);
     return;
@@ -989,4 +1133,221 @@ void BookshelfActivity::buildScreen(UiApp::ScreenType& screen) {
   }
   GUI.drawHeader(renderer, UITheme::getHeaderRect(renderer, UITheme::getInstance().getMetrics().homeTopPadding),
                  nullptr);
+}
+
+std::string BookshelfActivity::tabLabel(const HomeTabsStore::TabDef& t) const {
+  if (!t.name.empty()) return t.name;
+  switch (t.source) {
+    case HomeTabsStore::Source::Recent:
+      // A short, tab-bar-only label (matching upstream's own STR_TAB_RECENT) --
+      // the full STR_LIBRARY_RECENTLY_OPENED ("Recently Opened") is what every
+      // other screen uses and stays untouched; this tab bar alone is crowded
+      // enough (4 slots, found via eink-qemu) that the long form fell back to
+      // an illegible EqualWidth-truncated "Rece...".
+      return tr(STR_TAB_RECENT);
+    case HomeTabsStore::Source::Collections:
+      return tr(STR_COLLECTIONS);
+    case HomeTabsStore::Source::Folder:
+      return t.folder;
+    case HomeTabsStore::Source::PinnedSeries:
+      return SERIES_NAME_OVERRIDES.displayNameFor(t.series);
+    case HomeTabsStore::Source::Home:
+      break;
+  }
+  return tr(STR_HOME);
+}
+
+void BookshelfActivity::persistTabs() { HOME_TABS.setTabs(tabs); }
+
+void BookshelfActivity::showTabEditor(const int index) {
+  if (index < 0 || index >= static_cast<int>(tabs.size())) return;
+  const std::string title = tabLabel(tabs[static_cast<size_t>(index)]);
+  std::vector<std::string> options = {std::string(tr(STR_RENAME))};
+  const bool canMoveLeft = index > 0;
+  const bool canMoveRight = index < static_cast<int>(tabs.size()) - 1;
+  const bool canDelete = tabs.size() > 1;
+  int moveLeftIndex = -1;
+  int moveRightIndex = -1;
+  int deleteIndex = -1;
+  if (canMoveLeft) {
+    moveLeftIndex = static_cast<int>(options.size());
+    options.emplace_back(tr(STR_MOVE_LEFT));
+  }
+  if (canMoveRight) {
+    moveRightIndex = static_cast<int>(options.size());
+    options.emplace_back(tr(STR_MOVE_RIGHT));
+  }
+  if (canDelete) {
+    deleteIndex = static_cast<int>(options.size());
+    options.emplace_back(tr(STR_DELETE));
+  }
+  optionsPopup.show(title.c_str(), options, 0,
+                    [this, index, moveLeftIndex, moveRightIndex, deleteIndex](const int selected) {
+                      if (selected == 0) {
+                        promptRenameTab(index);
+                      } else if (selected == moveLeftIndex) {
+                        moveTab(index, -1);
+                      } else if (selected == moveRightIndex) {
+                        moveTab(index, 1);
+                      } else if (selected == deleteIndex) {
+                        deleteTab(index);
+                      } else {
+                        requestUpdate();
+                      }
+                    });
+  requestUpdate();
+}
+
+void BookshelfActivity::promptRenameTab(const int index) {
+  if (index < 0 || index >= static_cast<int>(tabs.size())) {
+    requestUpdate();
+    return;
+  }
+  const std::string initial = tabLabel(tabs[static_cast<size_t>(index)]);
+  auto keyboard = makeUniqueNoThrow<KeyboardEntryActivity>(renderer, mappedInput, tr(STR_RENAME), initial,
+                                                           SERIES_NAME_MAX_LENGTH, InputType::Text, /*minLength=*/0);
+  if (!keyboard) {
+    LOG_ERR("BOOKSHELF", "Cannot allocate tab rename keyboard");
+    requestUpdate();
+    return;
+  }
+  startActivityForResult(std::move(keyboard), [this, index](const ActivityResult& result) {
+    RenderLock lock;
+    if (result.isCancelled || index < 0 || index >= static_cast<int>(tabs.size())) {
+      requestUpdate();
+      return;
+    }
+    const auto* input = std::get_if<KeyboardResult>(&result.data);
+    if (!input) {
+      LOG_ERR("BOOKSHELF", "Tab rename returned an unexpected result");
+      requestUpdate();
+      return;
+    }
+    // An empty name clears any override, falling back to tabLabel()'s own
+    // default for this tab's source -- same convention
+    // promptRenameSeries()/SeriesNameOverrideStore already use.
+    tabs[static_cast<size_t>(index)].name = input->text;
+    persistTabs();
+    requestUpdate();
+  });
+}
+
+void BookshelfActivity::moveTab(const int index, const int delta) {
+  const int target = index + delta;
+  if (index < 0 || index >= static_cast<int>(tabs.size()) || target < 0 || target >= static_cast<int>(tabs.size())) {
+    requestUpdate();
+    return;
+  }
+  std::swap(tabs[static_cast<size_t>(index)], tabs[static_cast<size_t>(target)]);
+  if (currentTabIndex == index) {
+    currentTabIndex = target;
+  } else if (currentTabIndex == target) {
+    currentTabIndex = index;
+  }
+  persistTabs();
+  requestUpdate();
+}
+
+void BookshelfActivity::deleteTab(const int index) {
+  if (index < 0 || index >= static_cast<int>(tabs.size()) || tabs.size() <= 1) {
+    requestUpdate();
+    return;
+  }
+  const bool affectsCurrent = index <= currentTabIndex;
+  tabs.erase(tabs.begin() + index);
+  persistTabs();
+  if (index < currentTabIndex) {
+    --currentTabIndex;
+  } else if (index == currentTabIndex && currentTabIndex >= static_cast<int>(tabs.size())) {
+    currentTabIndex = static_cast<int>(tabs.size()) - 1;
+  }
+  if (affectsCurrent) rebuildCurrentTabContent();
+  requestUpdate();
+}
+
+std::vector<std::string> BookshelfActivity::availableFoldersForNewTab() {
+  std::vector<std::string> result;
+  if (!ensureIndexReady()) return result;
+  if (!MemoryBudget::hasHeap(MemoryBudget::snapshot(), HOME_WALK_MIN_FREE_HEAP, HOME_WALK_MIN_MAX_ALLOC_HEAP)) return result;
+  auto offsets = makeUniqueNoThrow<uint32_t[]>(library::LibraryIndexFile::FOLDER_CHECKPOINT_COUNT);
+  uint16_t stride = 0;
+  if (!offsets || !index.buildFolderCheckpoints(offsets.get(), stride)) return result;
+  const uint16_t total = index.bookCount();
+  std::string path;
+  for (uint16_t row = 0; row < total; ++row) {
+    if ((row & 31) == 31) delay(1);
+    const uint16_t ordinal = index.ordinalForRow(library::SortOrder::TitleAsc, row);
+    library::ClixRecord record{};
+    if (ordinal == UINT16_MAX || !index.readRecord(ordinal, record)) continue;
+    if (!index.readPath(record, path, offsets.get(), stride)) continue;
+    if (path.size() < 2 || path[0] != '/') continue;
+    const size_t secondSlash = path.find('/', 1);
+    if (secondSlash == std::string::npos) continue;
+    std::string folder = path.substr(1, secondSlash - 1);
+    if (folder.empty() || folder.front() == '.') continue;
+    if (std::find(result.begin(), result.end(), folder) == result.end()) result.push_back(folder);
+  }
+  std::sort(result.begin(), result.end());
+  // A folder already added as its own tab has nothing new to offer.
+  result.erase(std::remove_if(result.begin(), result.end(),
+                              [this](const std::string& f) {
+                                return std::any_of(
+                                    tabs.begin(), tabs.end(), [&f](const HomeTabsStore::TabDef& t) {
+                                      return t.source == HomeTabsStore::Source::Folder && t.folder == f;
+                                    });
+                              }),
+              result.end());
+  return result;
+}
+
+void BookshelfActivity::showAddTabPicker() {
+  if (tabs.size() >= HomeTabsStore::MAX_TABS) {
+    RenderLock lock(*this);
+    BookActions::drawToast(renderer, tr(STR_MAX_TABS_REACHED));
+    return;
+  }
+  auto folders = availableFoldersForNewTab();
+  if (folders.empty()) {
+    RenderLock lock(*this);
+    BookActions::drawToast(renderer, tr(STR_NO_MORE_FOLDERS));
+    return;
+  }
+  optionsPopup.show(tr(STR_ADD_TAB), folders, 0, [this, folders](const int selected) {
+    if (selected < 0 || selected >= static_cast<int>(folders.size())) {
+      requestUpdate();
+      return;
+    }
+    addFolderTab(folders[static_cast<size_t>(selected)]);
+  });
+  requestUpdate();
+}
+
+void BookshelfActivity::addFolderTab(const std::string& folder) {
+  if (folder.empty() || tabs.size() >= HomeTabsStore::MAX_TABS) {
+    requestUpdate();
+    return;
+  }
+  tabs.push_back({HomeTabsStore::Source::Folder, "", folder, ""});
+  persistTabs();
+  // Unlike pinSeriesAsTab(), this switches straight to the new tab -- it was
+  // explicitly asked for via the "+" flow, so showing it immediately is the
+  // whole point, rather than leaving the user to find it themselves.
+  switchTab(static_cast<int>(tabs.size()) - 1);
+}
+
+void BookshelfActivity::showNavMenu() {
+  std::vector<std::string> options = {std::string(tr(STR_ADD_TAB)), std::string(tr(STR_BROWSE_FILES)),
+                                      std::string(tr(STR_SETTINGS_TITLE))};
+  optionsPopup.show(tr(STR_MENU), options, -1, [this](const int selected) {
+    if (selected == 0) {
+      showAddTabPicker();
+    } else if (selected == 1) {
+      openFileBrowser();
+    } else if (selected == 2) {
+      activityManager.pushActivity(makeUniqueNoThrow<SettingsActivity>(renderer, mappedInput));
+    } else {
+      requestUpdate();
+    }
+  });
+  requestUpdate();
 }

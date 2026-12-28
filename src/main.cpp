@@ -236,16 +236,20 @@ static void logBootHeap(const char* stage) {
 #if !CROSSINK_SCALABLE_FONTS
 EpdFont lexenddeca10RegularFont(&lexenddeca_10_regular);
 EpdFont lexenddeca10BoldFont(&lexenddeca_10_bold);
-EpdFont lexenddeca10ItalicFont(&lexenddeca_10_italic);
-EpdFont lexenddeca10BoldItalicFont(&lexenddeca_10_bolditalic);
-EpdFontFamily lexenddeca10FontFamily(&lexenddeca10RegularFont, &lexenddeca10BoldFont, &lexenddeca10ItalicFont,
-                                     &lexenddeca10BoldItalicFont);
+// No italic or bolditalic variant on non-scalable-font hardware (flash
+// budget, dropped to fit the Bookshelf editable-tabs feature -- see
+// CLAUDE.md); getFont() falls back to bold, then regular. Bitter's own 10pt
+// italic is untouched, so switching the reading font keeps real italics.
+EpdFontFamily lexenddeca10FontFamily(&lexenddeca10RegularFont, &lexenddeca10BoldFont, nullptr, nullptr);
 EpdFont lexenddeca12RegularFont(&lexenddeca_12_regular);
 EpdFont lexenddeca12BoldFont(&lexenddeca_12_bold);
 EpdFont lexenddeca12ItalicFont(&lexenddeca_12_italic);
-EpdFont lexenddeca12BoldItalicFont(&lexenddeca_12_bolditalic);
+// No bolditalic variant on non-scalable-font hardware (flash budget, dropped
+// to fit the Bookshelf editable-tabs feature -- see CLAUDE.md); getFont()
+// falls back to bold. LexendDeca has no remaining bolditalic variant on this
+// env at any size now (Bitter's was already dropped at all 4 sizes earlier).
 EpdFontFamily lexenddeca12FontFamily(&lexenddeca12RegularFont, &lexenddeca12BoldFont, &lexenddeca12ItalicFont,
-                                     &lexenddeca12BoldItalicFont);
+                                     nullptr);
 EpdFont lexenddeca14RegularFont(&lexenddeca_14_regular);
 EpdFont lexenddeca14BoldFont(&lexenddeca_14_bold);
 EpdFont lexenddeca14ItalicFont(&lexenddeca_14_italic);

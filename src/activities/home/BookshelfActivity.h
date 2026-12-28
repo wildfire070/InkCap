@@ -8,6 +8,7 @@
 #include <string>
 #include <vector>
 
+#include "HomeTabsStore.h"
 #include "RecentBooksStore.h"
 #include "SeriesNameOverrideStore.h"
 #include "activities/Activity.h"
@@ -16,39 +17,55 @@
 #include "components/OptionPopup.h"
 #include "components/media/cover-grid.h"
 
-// Bookshelf home theme: a fixed Recent/Home/Collections tab bar -- matching
+// Bookshelf home theme: an editable tab bar (HomeTabsStore) over
 // girlwithakeyboard/crosspoint-bookshelf's real default architecture (its own
-// tab bar is RECENT/HOME/COLLECTIONS, with folders only as a user-added tab
-// type), not Phase 1's original one-tab-per-top-level-folder design, which
-// this replaced. Replaces HomeActivity entirely when
-// CrossPointSettings::UI_THEME::BOOKSHELF is selected -- see
-// ActivityManager::goHome(), which launches this the same way it already
-// launches a dessen Home Launcher app instead of HomeActivity.
+// tab bar is RECENT/HOME/COLLECTIONS by default, with folders and pinned
+// series as user-added tab types), not Phase 1's original
+// one-tab-per-top-level-folder design, which this replaced. Replaces
+// HomeActivity entirely when CrossPointSettings::UI_THEME::BOOKSHELF is
+// selected -- see ActivityManager::goHome(), which launches this the same
+// way it already launches a dessen Home Launcher app instead of HomeActivity.
+//
+// Editable tabs (this phase): tabs are a persisted std::vector<TabDef>
+// (HomeTabsStore), defaulting to today's fixed Recent/Home/Collections trio
+// so an upgrade is invisible. Long-press any tab to rename / move left /
+// move right / delete (the last remaining tab can't be deleted); the
+// trailing "+" tab opens a picker of top-level folders not already added,
+// each becoming its own Source::Folder tab (one folder's books, Spines
+// look, title order -- no per-tab Look/Order choice in this bounded v1, and
+// no Favourites/Reading/Finished/Unread/user-Collection sources yet, all
+// deferred to their own later items per CLAUDE.md). The trailing "Menu" tab
+// replaces the old direct Files/Settings icon-tabs with a small dropdown
+// (Browse Files / Settings), matching upstream's own menu-driven access to
+// those screens and freeing the tab bar for content tabs -- MAX_TABS bounds
+// how many can ever be stored, independent of how many fit on screen at once.
 //
 // Home lists every book in the library as compact "spine" rows, grouped and
 // labelled by top-level folder via an inline heading before each folder's
 // first row (ListItem::sectionHeading), matching upstream's black-pill
 // grouping within one continuous shelf. Recent lists RecentBooksStore's own
-// chronological list, ungrouped (folders have no meaning there). Both tabs
-// show pinned/currently-reading books face-out above the list; tap-to-preview
-// before opening; long-press reuses the existing book-action menu; Files and
-// Settings stay reachable as trailing tab-bar icons. Collections groups every
-// series with 2+ books into its own stack (from the book's own series
-// metadata, independent of folder membership) in a paginated cover grid,
-// with a drill-down into each series' own books -- gated behind
-// CrossPointSettings::seriesCollections. Long-press on a drill-down (or
-// Recent) book reuses the existing book-action menu; long-press on a stack
-// itself opens a Rename / Reset-to-original-name menu
-// (SeriesNameOverrideStore) -- the two of upstream's own 4 stack-menu
-// options (Rename, Reset name, Pin-as-a-tab, Delete-a-user-collection) that
-// don't depend on a feature this branch doesn't have yet. Pin-as-a-tab
-// needs editable tabs to exist to pin into; Delete only ever applies to a
-// user-made collection in upstream's own design, never a series stack.
+// chronological list, ungrouped (folders have no meaning there); a Folder
+// tab lists just that one folder, also ungrouped (there is nothing else to
+// group it by). All three show pinned/currently-reading books face-out
+// above the list; tap-to-preview before opening; long-press reuses the
+// existing book-action menu. Collections groups every series with 2+ books
+// into its own stack (from the book's own series metadata, independent of
+// folder membership) in a paginated cover grid, with a drill-down into each
+// series' own books -- gated behind CrossPointSettings::seriesCollections.
+// Long-press on a drill-down (or Recent/Home/Folder) book reuses the
+// existing book-action menu; long-press on a stack itself opens a Rename /
+// Reset-to-original-name / Pin-as-a-tab menu (SeriesNameOverrideStore) --
+// three of upstream's own 4 stack-menu options (Rename, Reset name,
+// Pin-as-a-tab, Delete-a-user-collection); Delete only ever applies to a
+// user-made collection in upstream's own design, never a series stack, so
+// it still has nothing to attach to here. Pinning a series opens a
+// Source::PinnedSeries tab: the exact same drill-down view as Collections,
+// permanently showing just that one series, with no stacks grid underneath
+// it to back out to.
 //
 // Still later phases (see the project's own CLAUDE.md for the full phase
-// breakdown), not built here: editable tabs (which will also add
-// Pin-as-a-tab to the stack long-press menu above), user Collections, the
-// A-Z jump index, and the reading calendar.
+// breakdown), not built here: user Collections, the A-Z jump index, and the
+// reading calendar.
 class BookshelfActivity final : public Activity {
  public:
   BookshelfActivity(GfxRenderer& renderer, MappedInputManager& mappedInput);
@@ -63,13 +80,11 @@ class BookshelfActivity final : public Activity {
 #ifdef SIMULATOR
   int simulatorRowCount() const { return rowCount(); }
   int simulatorFeaturedCount() const { return static_cast<int>(featured.size()); }
-  void simulatorSelectTab(int tab) { switchTab(tab == 0 ? HomeTab::Recent : HomeTab::Home); }
+  void simulatorSelectTab(int tab) { switchTab(tab); }
   void simulatorTapRow(int row) { handleRowTap(row); }
 #endif
 
  private:
-  enum class HomeTab : uint8_t { Recent, Home, Collections };
-
   struct ShelfRow {
     RecentBook book;
     std::string folder;  // Home tab only: top-level folder name, for section headings
@@ -111,13 +126,15 @@ class BookshelfActivity final : public Activity {
   bool ensureIndexReady();
   void rebuildRows();
   void rebuildSeriesGroups();
+  void rebuildSingleSeriesGroup(const std::string& seriesKey);
+  void rebuildCurrentTabContent();
   int rowCount() const { return static_cast<int>(spineBooks.size()); }
   int gridItemCount() const;
   void handleGridSwipe(MappedInputManager::SwipeDir dir);
   bool readRow(int row, RecentBook& out);
   static bool isPinned(const std::string& path);
   bool isCurrentlyReading(const std::string& path) const;
-  void switchTab(HomeTab tab);
+  void switchTab(int index);
   void openBook(const std::string& path);
   void handleRowTap(int row);
   void handleFeaturedTap(int index);
@@ -126,27 +143,45 @@ class BookshelfActivity final : public Activity {
   void showStackMenu(int groupIndex);
   void promptRenameSeries(const std::string& key);
   void applySeriesNameOverride(const std::string& key);
+  void pinSeriesAsTab(const std::string& seriesKey);
   void showBookActionMenu(const std::string& path, const std::string& title, bool isRecent);
   void reloadAfterBookAction();
   void openFileBrowser();
+  void showNavMenu();
+
+  // Tab bar editing: rename/move/delete an existing tab, add a new one.
+  std::string tabLabel(const HomeTabsStore::TabDef& t) const;
+  void persistTabs();
+  void showTabEditor(int index);
+  void promptRenameTab(int index);
+  void moveTab(int index, int delta);
+  void deleteTab(int index);
+  void showAddTabPicker();
+  std::vector<std::string> availableFoldersForNewTab();
+  void addFolderTab(const std::string& folder);
 
   freeink::ui::GfxRendererTarget uiTarget;
   UiApp app;
   freeink::ui::ListNav listNav;
   HomeCoverCache coverCache;
-  OptionPopup stackMenuPopup;  // long-press on a Collections stack: Rename / Reset to original name
+  // Reused for every modal this activity shows (never two at once): a
+  // Collections stack's Rename/Reset/Pin-as-a-tab menu, a tab's own
+  // Rename/Move/Delete editor, the add-folder-tab picker, and the trailing
+  // "Menu" tab's Browse Files/Settings dropdown.
+  OptionPopup optionsPopup;
 
   library::LibraryIndexFile index{true};
   bool indexReady = false;
 
-  HomeTab currentTab = HomeTab::Recent;
+  std::vector<HomeTabsStore::TabDef> tabs;
+  int currentTabIndex = 0;
 
-  std::vector<ShelfRow> spineBooks;  // non-featured rows in currentTab, title order (Home: folder-grouped)
+  std::vector<ShelfRow> spineBooks;  // non-featured rows in the current tab, title order (Home: folder-grouped)
   // provideRow()'s scratch: item.label/subtitle point into this, which must
   // outlive the call (c_str() into a provideRow()-local copy dangles the
   // moment the function returns, before the list actually draws it).
   ShelfRow rowScratch;
-  std::vector<RecentBook> featured;    // pinned/currently-reading books for currentTab, face-out
+  std::vector<RecentBook> featured;    // pinned/currently-reading books for the current tab, face-out
   size_t featuredDrawIndex = 0;        // which `featured` entry drawFeatured()'s current bookCard() call is for
 
   int previewRow = -1;  // spine row index currently showing a preview card instead of opening on tap
