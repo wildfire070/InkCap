@@ -563,6 +563,18 @@ void BookshelfActivity::listScreen(UiApp::ScreenType& screen, void* user) {
 
 void BookshelfActivity::onTabEvent(const fui::ActionEvent& event, void* user) {
   auto* self = static_cast<BookshelfActivity*>(user);
+  // The FreeInkUI tap-flash feedback (a brief "focused" gray acknowledgment
+  // on whatever was just tapped) outranks TabBarProps::tabStyles.selected in
+  // StyleSet::resolve()'s state priority (Active > Focused > Selected), and
+  // nothing else triggers a second repaint to let the flash's own 2-tick
+  // countdown clear it -- so without this, switching to (or long-pressing,
+  // or backing out of a drill-down on) a tab leaves it showing no selected
+  // pill at all, indefinitely, until some unrelated interaction happens to
+  // repaint again (found via eink-qemu, not assumed). openBook() already
+  // calls this same escape hatch when leaving for the reader; a tab tap
+  // never leaves this activity, but the tapped tab is exactly the one whose
+  // own styling the flash would otherwise mask.
+  self->app.clearTapFlash();
   if (event.value == TAB_VALUE_MENU) {
     self->showNavMenu();
     return;
@@ -1253,7 +1265,12 @@ void BookshelfActivity::deleteTab(const int index) {
     requestUpdate();
     return;
   }
-  const bool affectsCurrent = index <= currentTabIndex;
+  // Only deleting the active tab itself changes what should be on screen --
+  // deleting one before it only shifts currentTabIndex's bookkeeping (handled
+  // below), the same still-active tab's own TabDef and already-built content
+  // (spineBooks/seriesGroups/etc.) are untouched, so rebuilding there would
+  // just re-run the same library-index walk for an identical result.
+  const bool affectsCurrent = index == currentTabIndex;
   tabs.erase(tabs.begin() + index);
   persistTabs();
   if (index < currentTabIndex) {
@@ -1330,8 +1347,9 @@ void BookshelfActivity::addFolderTab(const std::string& folder) {
   tabs.push_back({HomeTabsStore::Source::Folder, "", folder, ""});
   persistTabs();
   // Unlike pinSeriesAsTab(), this switches straight to the new tab -- it was
-  // explicitly asked for via the "+" flow, so showing it immediately is the
-  // whole point, rather than leaving the user to find it themselves.
+  // explicitly asked for via the Menu's Add Tab flow, so showing it
+  // immediately is the whole point, rather than leaving the user to find it
+  // themselves.
   switchTab(static_cast<int>(tabs.size()) - 1);
 }
 

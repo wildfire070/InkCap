@@ -29,16 +29,18 @@
 // Editable tabs (this phase): tabs are a persisted std::vector<TabDef>
 // (HomeTabsStore), defaulting to today's fixed Recent/Home/Collections trio
 // so an upgrade is invisible. Long-press any tab to rename / move left /
-// move right / delete (the last remaining tab can't be deleted); the
-// trailing "+" tab opens a picker of top-level folders not already added,
-// each becoming its own Source::Folder tab (one folder's books, Spines
-// look, title order -- no per-tab Look/Order choice in this bounded v1, and
-// no Favourites/Reading/Finished/Unread/user-Collection sources yet, all
-// deferred to their own later items per CLAUDE.md). The trailing "Menu" tab
-// replaces the old direct Files/Settings icon-tabs with a small dropdown
-// (Browse Files / Settings), matching upstream's own menu-driven access to
-// those screens and freeing the tab bar for content tabs -- MAX_TABS bounds
-// how many can ever be stored, independent of how many fit on screen at once.
+// move right / delete (the last remaining tab can't be deleted). The
+// trailing "Menu" tab replaces the old direct Files/Settings icon-tabs with
+// a small dropdown (Add Tab / Browse Files / Settings), matching upstream's
+// own menu-driven access to those screens -- Add Tab lists top-level folders
+// not already added, each becoming its own Source::Folder tab (one folder's
+// books, Spines look, title order -- no per-tab Look/Order choice in this
+// bounded v1, and no Favourites/Reading/Finished/Unread/user-Collection
+// sources yet, all deferred to their own later items per CLAUDE.md). Add Tab
+// lives in this dropdown rather than its own trailing tab-bar slot -- a 5th
+// textual slot pushed the whole bar's layout into an illegible fallback, see
+// drawTabs()'s own comment. MAX_TABS bounds how many tabs can ever be
+// stored, independent of how many fit on screen at once.
 //
 // Home lists every book in the library as compact "spine" rows, grouped and
 // labelled by top-level folder via an inline heading before each folder's
