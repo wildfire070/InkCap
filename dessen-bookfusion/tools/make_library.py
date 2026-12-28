@@ -94,13 +94,14 @@ def main():
     for i, book in enumerate(books):
         file = root + book[0]
         write_book(file, book)
-        rows.append("\t".join([book[0], book[1], book[2], str(os.path.getsize(file)), str(1000 + i)]))
+        rows.append("\t".join([book[0], book[1], book[2], str(os.path.getsize(file)), str(1000 + i), book[3], book[4]]))
     os.makedirs(root + "/.crosspoint", exist_ok=True)
     lib, stubs = crosspoint + "/lib/", crosspoint + "/test/library_builder/stubs"
     with tempfile.TemporaryDirectory() as tmp:
         here = os.path.dirname(os.path.abspath(__file__))
         subprocess.run(["c++", "-std=c++20", "-O1", "-w", here + "/make_index.cpp",
-                        *[lib + "LibraryIndex/" + f + ".cpp" for f in ("LibraryBuilder", "LibraryIndexFile", "LibraryFormat", "LibraryText")],
+                        *[lib + "LibraryIndex/" + f + ".cpp" for f in ("LibraryBuilder", "LibraryIndexFile", "LibraryFormat", "LibraryText", "LibraryMetadataCache", "LibrarySort")],
+                        stubs + "/Ao3LibrarianDefs.cpp",
                         lib + "Utf8/Utf8.cpp", "-I" + stubs, "-I" + lib + "FsHelpers", "-I" + lib + "LibraryIndex",
                         "-I" + lib + "Serialization", "-I" + lib + "Utf8", "-o", tmp + "/make_index"], check=True)
         subprocess.run([tmp + "/make_index", root + "/.crosspoint/library.idx"], input="\n".join(rows) + "\n", text=True, check=True)

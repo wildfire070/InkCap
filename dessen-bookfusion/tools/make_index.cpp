@@ -1,6 +1,6 @@
 // Writes a library.idx for a folder of test books with CrossPoint's own index
 // builder, on the desktop. Built and run by tools/make_library.py.
-// stdin: path \t title \t author \t size \t time, a book per line.
+// stdin: path \t title \t author \t size \t time \t series \t seriesIndex, a book per line.
 #include <cstdio>
 #include <iostream>
 #include <sstream>
@@ -8,15 +8,21 @@
 #include "Epub.h"
 #include "LibraryBuilder.h"
 
+// LibraryBuilder.cpp's AO3 piggyback-write path calls this (src/util/BookCacheUtils.cpp
+// in the real build); the real LibraryBuilderTest host target stubs it inline for the same
+// reason, since nothing here has an actual per-book cache directory to invalidate.
+bool clearBookCachePreservingUserState(const std::string&, bool) { return true; }
+
 int main(int argc, char** argv) {
   std::string line;
   while (std::getline(std::cin, line)) {
     std::istringstream in(line);
-    std::string path, title, author, size, time;
+    std::string path, title, author, size, time, series, seriesIndex;
     std::getline(in, path, '\t'), std::getline(in, title, '\t'), std::getline(in, author, '\t');
     std::getline(in, size, '\t'), std::getline(in, time, '\t');
+    std::getline(in, series, '\t'), std::getline(in, seriesIndex, '\t');
     fake::add(path, std::string(std::stoul(size), 'x'), static_cast<uint32_t>(std::stoul(time)));
-    bookMetadata[path] = {title, author, true};
+    bookMetadata[path] = {title, author, series, seriesIndex, "", true};
   }
   // add() makes a book's folder but not that folder's own parents.
   for (bool more = true; more;) {

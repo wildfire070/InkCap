@@ -16,6 +16,7 @@
 #include "activities/home/FileBrowserActivity.h"
 #include "activities/settings/SettingsActivity.h"
 #include "activities/util/ConfirmationActivity.h"
+#include "activities/util/KeyboardEntryActivity.h"
 #include "FavouriteBooksStore.h"
 #include "components/UIThemeTokens.h"
 #include "components/UITheme.h"
@@ -48,6 +49,10 @@ constexpr int TAB_VALUE_SETTINGS_OFFSET = 1001;
 constexpr size_t MAX_HOME_BOOKS = 500;
 constexpr uint32_t HOME_WALK_MIN_FREE_HEAP = 24576;
 constexpr uint32_t HOME_WALK_MIN_MAX_ALLOC_HEAP = 16384;
+
+// A display-name override, not a filename -- generous relative to a real
+// series name, no filesystem-length constraint to respect.
+constexpr size_t SERIES_NAME_MAX_LENGTH = 96;
 
 bool bookIsPinned(const std::string& path) {
   const auto& books = RECENT_BOOKS.getBooks();
@@ -238,7 +243,7 @@ void BookshelfActivity::rebuildSeriesGroups() {
   });
   for (auto& c : candidates) {
     if (seriesGroups.empty() || seriesGroups.back().name != c.series) {
-      seriesGroups.push_back(SeriesGroup{c.series, {}, {}});
+      seriesGroups.push_back(SeriesGroup{c.series, SERIES_NAME_OVERRIDES.displayNameFor(c.series), {}, {}});
     }
     seriesGroups.back().positionLabels.push_back(c.hasPosition ? formatSeriesPosition(c.position) : std::string());
     seriesGroups.back().books.push_back(std::move(c.book));
@@ -430,6 +435,7 @@ void BookshelfActivity::loop() {
   if (RenderLock::peek()) return;
   RenderLock lock(RenderLock::Mode::Try);
   if (!lock.ownsLock()) return;
+  if (stackMenuPopup.handleInput(mappedInput, [this] { requestUpdate(); })) return;
   if (currentTab == HomeTab::Collections) {
     // The grid's own scroll indicator draws no touch target of its own (it's
     // purely a visual cue), so a swipe is the only way a touch-only device
@@ -451,6 +457,7 @@ void BookshelfActivity::loop() {
 }
 
 void BookshelfActivity::render(RenderLock&&) {
+  if (stackMenuPopup.processRender(renderer, mappedInput)) return;
   renderer.clearScreen();
   app.render();
   renderer.displayBuffer();
@@ -510,8 +517,11 @@ void BookshelfActivity::onFeaturedEvent(const fui::ActionEvent& event, void* use
 
 void BookshelfActivity::onGridEvent(const fui::ActionEvent& event, void* user) {
   auto* self = static_cast<BookshelfActivity*>(user);
-  if (event.longPress) return;  // no long-press menu on stacks/series books yet
-  self->handleGridTap(event.value);
+  if (event.longPress) {
+    self->handleGridLongPress(event.value);
+  } else {
+    self->handleGridTap(event.value);
+  }
 }
 
 int BookshelfActivity::gridItemCount() const {
@@ -532,6 +542,76 @@ void BookshelfActivity::handleGridTap(const int index) {
   const auto& group = seriesGroups[static_cast<size_t>(openSeriesGroup)];
   if (index < 0 || index >= static_cast<int>(group.books.size())) return;
   openBook(group.books[static_cast<size_t>(index)].path);
+}
+
+void BookshelfActivity::handleGridLongPress(const int index) {
+  if (openSeriesGroup < 0) {
+    showStackMenu(index);
+    return;
+  }
+  const auto& group = seriesGroups[static_cast<size_t>(openSeriesGroup)];
+  if (index < 0 || index >= static_cast<int>(group.books.size())) return;
+  const auto& book = group.books[static_cast<size_t>(index)];
+  showBookActionMenu(book.path, book.title, /*isRecent=*/false);
+}
+
+void BookshelfActivity::showStackMenu(const int groupIndex) {
+  if (groupIndex < 0 || groupIndex >= static_cast<int>(seriesGroups.size())) return;
+  const auto& group = seriesGroups[static_cast<size_t>(groupIndex)];
+  const std::string key = group.name;
+  const std::string title = group.displayName;
+  std::vector<std::string> options = {std::string(tr(STR_RENAME))};
+  if (SERIES_NAME_OVERRIDES.hasOverride(key)) options.emplace_back(tr(STR_RESET_SERIES_NAME));
+  stackMenuPopup.show(title.c_str(), options, 0, [this, key](const int selected) {
+    if (selected == 0) {
+      promptRenameSeries(key);
+      return;
+    }
+    SERIES_NAME_OVERRIDES.resetOverride(key);
+    applySeriesNameOverride(key);
+    requestUpdate();
+  });
+  requestUpdate();
+}
+
+void BookshelfActivity::promptRenameSeries(const std::string& key) {
+  const std::string initial = SERIES_NAME_OVERRIDES.displayNameFor(key);
+  auto keyboard = makeUniqueNoThrow<KeyboardEntryActivity>(renderer, mappedInput, tr(STR_RENAME), initial,
+                                                           SERIES_NAME_MAX_LENGTH, InputType::Text, /*minLength=*/0);
+  if (!keyboard) {
+    LOG_ERR("BOOKSHELF", "Cannot allocate series rename keyboard");
+    requestUpdate();
+    return;
+  }
+  startActivityForResult(std::move(keyboard), [this, key](const ActivityResult& result) {
+    RenderLock lock;
+    if (result.isCancelled) {
+      requestUpdate();
+      return;
+    }
+    const auto* input = std::get_if<KeyboardResult>(&result.data);
+    if (!input) {
+      LOG_ERR("BOOKSHELF", "Series rename returned an unexpected result");
+      requestUpdate();
+      return;
+    }
+    if (input->text.empty() || input->text == key) {
+      SERIES_NAME_OVERRIDES.resetOverride(key);
+    } else {
+      SERIES_NAME_OVERRIDES.setOverride(key, input->text);
+    }
+    applySeriesNameOverride(key);
+    requestUpdate();
+  });
+}
+
+void BookshelfActivity::applySeriesNameOverride(const std::string& key) {
+  for (auto& group : seriesGroups) {
+    if (group.name == key) {
+      group.displayName = SERIES_NAME_OVERRIDES.displayNameFor(key);
+      return;
+    }
+  }
 }
 
 void BookshelfActivity::handleGridSwipe(const MappedInputManager::SwipeDir dir) {
@@ -557,7 +637,7 @@ fui::CoverGridItem BookshelfActivity::provideGridItem(const uint16_t pageIndex, 
     const auto& group = self->seriesGroups[static_cast<size_t>(self->openSeriesGroup)];
     if (index < group.books.size()) item.title = group.books[index].title.c_str();
   } else if (index < self->seriesGroups.size()) {
-    item.title = self->seriesGroups[index].name.c_str();
+    item.title = self->seriesGroups[index].displayName.c_str();
   }
   return item;
 }
@@ -760,7 +840,7 @@ void BookshelfActivity::drawCollections(UiApp::ScreenType& screen) {
     const auto& group = seriesGroups[static_cast<size_t>(openSeriesGroup)];
     const auto headerRect = screen.takeTop(SERIES_HEADER_HEIGHT, theme.spaceSm);
     char caption[128];
-    snprintf(caption, sizeof(caption), "%s \xC2\xB7 %u book%s", group.name.c_str(),
+    snprintf(caption, sizeof(caption), "%s \xC2\xB7 %u book%s", group.displayName.c_str(),
              static_cast<unsigned>(group.books.size()), group.books.size() == 1 ? "" : "s");
     auto headerText = theme.bodyText;
     headerText.bold = true;
@@ -775,7 +855,7 @@ void BookshelfActivity::drawCollections(UiApp::ScreenType& screen) {
   grid.itemProvider = &BookshelfActivity::provideGridItem;
   grid.itemProviderUserData = this;
   grid.action = ACTION_GRID;
-  grid.inputMask = fui::InputTouch;
+  grid.inputMask = fui::InputTouch | fui::InputLongPress;
   grid.columns = GRID_COLUMNS;
   grid.titleText = theme.smallText;
   grid.titleText.maxLines = 1;

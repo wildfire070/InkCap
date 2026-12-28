@@ -9,9 +9,11 @@
 #include <vector>
 
 #include "RecentBooksStore.h"
+#include "SeriesNameOverrideStore.h"
 #include "activities/Activity.h"
 #include "components/HomeCoverCache.h"
 #include "components/OptionLabels.h"
+#include "components/OptionPopup.h"
 #include "components/media/cover-grid.h"
 
 // Bookshelf home theme: a fixed Recent/Home/Collections tab bar -- matching
@@ -34,12 +36,19 @@
 // series with 2+ books into its own stack (from the book's own series
 // metadata, independent of folder membership) in a paginated cover grid,
 // with a drill-down into each series' own books -- gated behind
-// CrossPointSettings::seriesCollections.
+// CrossPointSettings::seriesCollections. Long-press on a drill-down (or
+// Recent) book reuses the existing book-action menu; long-press on a stack
+// itself opens a Rename / Reset-to-original-name menu
+// (SeriesNameOverrideStore) -- the two of upstream's own 4 stack-menu
+// options (Rename, Reset name, Pin-as-a-tab, Delete-a-user-collection) that
+// don't depend on a feature this branch doesn't have yet. Pin-as-a-tab
+// needs editable tabs to exist to pin into; Delete only ever applies to a
+// user-made collection in upstream's own design, never a series stack.
 //
 // Still later phases (see the project's own CLAUDE.md for the full phase
-// breakdown), not built here: editable tabs, user Collections, the A-Z jump
-// index, the reading calendar, and a long-press menu on Collections'
-// stacks/drill-down books.
+// breakdown), not built here: editable tabs (which will also add
+// Pin-as-a-tab to the stack long-press menu above), user Collections, the
+// A-Z jump index, and the reading calendar.
 class BookshelfActivity final : public Activity {
  public:
   BookshelfActivity(GfxRenderer& renderer, MappedInputManager& mappedInput);
@@ -70,7 +79,8 @@ class BookshelfActivity final : public Activity {
   // folder membership) -- shown on the Collections tab as a stack, matching
   // girlwithakeyboard/crosspoint-bookshelf's Series-as-Collections feature.
   struct SeriesGroup {
-    std::string name;
+    std::string name;         // the real series metadata string -- grouping/sort key, SeriesNameOverrideStore lookup key
+    std::string displayName;  // name, or a user-chosen override from SeriesNameOverrideStore -- what's actually shown
     std::vector<RecentBook> books;            // series order; unknown-position books trail, title order
     std::vector<std::string> positionLabels;  // "1" / "3.5" / "" (unknown), aligned with books
   };
@@ -112,6 +122,10 @@ class BookshelfActivity final : public Activity {
   void handleRowTap(int row);
   void handleFeaturedTap(int index);
   void handleGridTap(int index);
+  void handleGridLongPress(int index);
+  void showStackMenu(int groupIndex);
+  void promptRenameSeries(const std::string& key);
+  void applySeriesNameOverride(const std::string& key);
   void showBookActionMenu(const std::string& path, const std::string& title, bool isRecent);
   void reloadAfterBookAction();
   void openFileBrowser();
@@ -120,6 +134,7 @@ class BookshelfActivity final : public Activity {
   UiApp app;
   freeink::ui::ListNav listNav;
   HomeCoverCache coverCache;
+  OptionPopup stackMenuPopup;  // long-press on a Collections stack: Rename / Reset to original name
 
   library::LibraryIndexFile index{true};
   bool indexReady = false;
