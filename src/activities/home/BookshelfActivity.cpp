@@ -768,18 +768,6 @@ void BookshelfActivity::drawCollections(UiApp::ScreenType& screen) {
     screen.target().text(headerRect, caption, headerText);
   }
 
-  // A real cover thumbnail is drawn through HomeCoverCache's fixed, small
-  // slot table (MAX_COVERS) -- fitCoverGrid's own shrink-to-fit sizing would
-  // happily pack far more than that onto one screen (it only cares about
-  // physical space, not the cache), silently leaving every slot past
-  // MAX_COVERS with no cover art at all. Capping the per-page count at
-  // MAX_COVERS, and hitting coverGrid() with only that page's own slice
-  // (never the full list + a scrolling topIndex), is what actually bounds
-  // it -- not just the swipe/page-index bookkeeping below.
-  const bool mayPaginate = count > static_cast<int>(HomeCoverCache::MAX_COVERS);
-  fui::Rect pageIndicatorRect{};
-  if (mayPaginate) pageIndicatorRect = screen.takeBottom(PAGE_INDICATOR_HEIGHT, theme.spaceSm);
-
   coverCache.prepare();
   gridBadgeText = theme.smallText;
 
@@ -793,14 +781,49 @@ void BookshelfActivity::drawCollections(UiApp::ScreenType& screen) {
   grid.titleText.maxLines = 1;
   grid.coverPainter = &BookshelfActivity::gridCoverPainter;
   grid.coverPainterUserData = this;
-  const auto bodyRect = screen.body();
-  fui::fitCoverGrid(bodyRect, std::min(count, static_cast<int>(HomeCoverCache::MAX_COVERS)),
-                    screen.target().lineHeight(grid.titleText.font), 200, grid);
 
-  const int geometricCellsVisible = static_cast<int>(
-      fui::coverGridVisibleCells(bodyRect, grid.columns, grid.rowHeight, grid.rowGap >= 0 ? grid.rowGap : grid.gap));
-  gridCellsPerPage = std::max(1, std::min(geometricCellsVisible, static_cast<int>(HomeCoverCache::MAX_COVERS)));
-  const int pageCount = (count + gridCellsPerPage - 1) / gridCellsPerPage;
+  // A real cover thumbnail is drawn through HomeCoverCache's fixed, small
+  // slot table (MAX_COVERS) -- fitCoverGrid's own shrink-to-fit sizing would
+  // happily pack far more than that onto one screen (it only cares about
+  // physical space, not the cache), silently leaving every slot past
+  // MAX_COVERS with no cover art at all. Capping the per-page count at
+  // MAX_COVERS, and hitting coverGrid() with only that page's own slice
+  // (never the full list + a scrolling topIndex), is what actually bounds
+  // it -- not just the swipe/page-index bookkeeping below.
+  //
+  // Whether pagination is needed at all can ALSO depend on plain geometry,
+  // not just the MAX_COVERS cap -- a short bodyRect (e.g. a drill-down's own
+  // header eating into it) can leave room for fewer cells than `count` even
+  // when count <= MAX_COVERS. So this is computed once against the full
+  // body to find the real page count first, and the page-indicator strip
+  // (which itself changes the available height) is only reserved -- and the
+  // fit redone against the now-smaller rect -- once that trial run actually
+  // says more than one page is needed. Deciding this from `count >
+  // MAX_COVERS` alone, before ever running fitCoverGrid, would leave
+  // pageIndicatorRect a default-constructed {0,0,0,0} whenever geometry, not
+  // the cache cap, is what forced a 2nd page -- the "N / M" label would then
+  // draw into nothing, with no visible indicator even though the swipe
+  // itself still works.
+  const auto fitGrid = [&](const fui::Rect rect) {
+    fui::fitCoverGrid(rect, std::min(count, static_cast<int>(HomeCoverCache::MAX_COVERS)),
+                      screen.target().lineHeight(grid.titleText.font), 200, grid);
+    const int visible = static_cast<int>(
+        fui::coverGridVisibleCells(rect, grid.columns, grid.rowHeight, grid.rowGap >= 0 ? grid.rowGap : grid.gap));
+    return std::max(1, std::min(visible, static_cast<int>(HomeCoverCache::MAX_COVERS)));
+  };
+
+  auto bodyRect = screen.body();
+  gridCellsPerPage = fitGrid(bodyRect);
+  int pageCount = (count + gridCellsPerPage - 1) / gridCellsPerPage;
+
+  fui::Rect pageIndicatorRect{};
+  if (pageCount > 1) {
+    pageIndicatorRect = screen.takeBottom(PAGE_INDICATOR_HEIGHT, theme.spaceSm);
+    bodyRect = screen.body();
+    gridCellsPerPage = fitGrid(bodyRect);
+    pageCount = (count + gridCellsPerPage - 1) / gridCellsPerPage;
+  }
+
   gridPage = std::clamp(gridPage, 0, std::max(0, pageCount - 1));
   const int pageStart = gridPage * gridCellsPerPage;
   const int pageSize = std::min(gridCellsPerPage, count - pageStart);

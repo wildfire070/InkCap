@@ -14,7 +14,7 @@
 #include "components/OptionLabels.h"
 #include "components/media/cover-grid.h"
 
-// Bookshelf home theme: a fixed Recent/Home tab pair -- matching
+// Bookshelf home theme: a fixed Recent/Home/Collections tab bar -- matching
 // girlwithakeyboard/crosspoint-bookshelf's real default architecture (its own
 // tab bar is RECENT/HOME/COLLECTIONS, with folders only as a user-added tab
 // type), not Phase 1's original one-tab-per-top-level-folder design, which
@@ -30,13 +30,16 @@
 // chronological list, ungrouped (folders have no meaning there). Both tabs
 // show pinned/currently-reading books face-out above the list; tap-to-preview
 // before opening; long-press reuses the existing book-action menu; Files and
-// Settings stay reachable as trailing tab-bar icons.
+// Settings stay reachable as trailing tab-bar icons. Collections groups every
+// series with 2+ books into its own stack (from the book's own series
+// metadata, independent of folder membership) in a paginated cover grid,
+// with a drill-down into each series' own books -- gated behind
+// CrossPointSettings::seriesCollections.
 //
-// Phase 1 scope (see the project's own CLAUDE.md for the full phase
-// breakdown): editable tabs, user Collections, series-as-collections
-// stacking, the A-Z jump index and the reading calendar are later phases,
-// not built here -- Home's fixed folder grouping is the whole of this
-// rework, not a step toward those.
+// Still later phases (see the project's own CLAUDE.md for the full phase
+// breakdown), not built here: editable tabs, user Collections, the A-Z jump
+// index, the reading calendar, and a long-press menu on Collections'
+// stacks/drill-down books.
 class BookshelfActivity final : public Activity {
  public:
   BookshelfActivity(GfxRenderer& renderer, MappedInputManager& mappedInput);
