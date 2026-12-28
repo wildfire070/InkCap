@@ -1489,7 +1489,14 @@ void ActivityManager::goHome(HomeMenuItem initialMenuItem, const HalDisplay::Ref
   // replaces it: a real folder-wide library browser needs LibraryActivity's
   // own index-backed scrolling, which the bounded "recent books" list every
   // other Home theme renders from cannot give it.
-  if (!forceDefaultHome && SETTINGS.uiTheme == CrossPointSettings::UI_THEME::BOOKSHELF) {
+  //
+  // BoardConfig::hasTouch() is re-checked here, not just trusted from the
+  // Settings picker (which only hides BOOKSHELF from a non-touch board's own
+  // picker) -- BookshelfActivity has no physical-button handling at all, so a
+  // stray uiTheme==BOOKSHELF value reaching a non-touch board (a settings
+  // file or SD card shared with a touch device) would otherwise leave Home
+  // completely unusable, with no way back into Settings to undo it.
+  if (!forceDefaultHome && BoardConfig::hasTouch() && SETTINGS.uiTheme == CrossPointSettings::UI_THEME::BOOKSHELF) {
     if (auto bookshelf = makeUniqueNoThrow<BookshelfActivity>(renderer, mappedInput)) {
       replaceActivity(std::move(bookshelf));
       return;
