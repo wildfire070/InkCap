@@ -100,6 +100,7 @@ class BookshelfActivity final : public Activity {
   void rebuildSeriesGroups();
   int rowCount() const { return static_cast<int>(spineBooks.size()); }
   int gridItemCount() const;
+  void handleGridSwipe(MappedInputManager::SwipeDir dir);
   bool readRow(int row, RecentBook& out);
   static bool isPinned(const std::string& path);
   bool isCurrentlyReading(const std::string& path) const;
@@ -145,6 +146,8 @@ class BookshelfActivity final : public Activity {
   // painter -- it has no other way to reach the current draw call's state.
   uint16_t gridTopIndex = 0;
   freeink::ui::TextStyle gridBadgeText{};
+  int gridPage = 0;          // current Collections page (stacks or drill-down), swipe-driven
+  int gridCellsPerPage = 0;  // how many cells the last drawCollections() call fit on one page
 
   std::string pathScratch;
   std::unique_ptr<uint32_t[]> folderOffsets;

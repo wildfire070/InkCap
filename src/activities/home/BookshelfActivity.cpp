@@ -33,6 +33,7 @@ constexpr int16_t TAB_BAR_HEIGHT = 44;
 constexpr int16_t FEATURED_HEIGHT = 140;
 constexpr int16_t PREVIEW_HEIGHT = 96;
 constexpr int16_t SERIES_HEADER_HEIGHT = 32;
+constexpr int16_t PAGE_INDICATOR_HEIGHT = 28;
 constexpr int GRID_COLUMNS = 3;
 // Values on top of the two real tab values (HomeTab::Recent=0, HomeTab::Home=1)
 // in the tab bar, for the two trailing navigation tabs (Files, Settings) that
@@ -272,6 +273,7 @@ void BookshelfActivity::switchTab(const HomeTab tab) {
   topIndex = 0;
   showSelection = false;
   openSeriesGroup = -1;
+  gridPage = 0;
   if (tab == HomeTab::Collections) {
     rebuildSeriesGroups();
   } else {
@@ -428,6 +430,19 @@ void BookshelfActivity::loop() {
   if (RenderLock::peek()) return;
   RenderLock lock(RenderLock::Mode::Try);
   if (!lock.ownsLock()) return;
+  if (currentTab == HomeTab::Collections) {
+    // The grid's own scroll indicator draws no touch target of its own (it's
+    // purely a visual cue), so a swipe is the only way a touch-only device
+    // reaches a later page -- matching HomeActivity's own paginated-menu
+    // swipe convention. Checked (and consumed, by returning) before routing
+    // the same gesture's touch-up to app.route(), so a swipe never also
+    // fires a tap on whatever cell its release point lands on.
+    const auto swipe = mappedInput.wasSwipe();
+    if (swipe == MappedInputManager::SwipeDir::Up || swipe == MappedInputManager::SwipeDir::Down) {
+      handleGridSwipe(swipe);
+      return;
+    }
+  }
   fui::ActionEvent event{};
   const auto snapshot = touchSnapshotFrom(mappedInput);
   if (snapshot.touchPressed || snapshot.touchReleased || snapshot.touchHeld) {
@@ -457,6 +472,7 @@ void BookshelfActivity::onTabEvent(const fui::ActionEvent& event, void* user) {
     // again backs out to the stacks grid instead of being the usual no-op
     // switchTab() gives an already-selected tab.
     self->openSeriesGroup = -1;
+    self->gridPage = 0;
     self->requestUpdate();
   } else if (event.value == static_cast<int16_t>(HomeTab::Home)) {
     self->switchTab(HomeTab::Home);
@@ -509,6 +525,7 @@ void BookshelfActivity::handleGridTap(const int index) {
   if (openSeriesGroup < 0) {
     if (index < 0 || index >= static_cast<int>(seriesGroups.size())) return;
     openSeriesGroup = index;
+    gridPage = 0;  // a different list (this group's own books), its own page count
     requestUpdate();
     return;
   }
@@ -517,8 +534,23 @@ void BookshelfActivity::handleGridTap(const int index) {
   openBook(group.books[static_cast<size_t>(index)].path);
 }
 
-fui::CoverGridItem BookshelfActivity::provideGridItem(const uint16_t index, void* user) {
+void BookshelfActivity::handleGridSwipe(const MappedInputManager::SwipeDir dir) {
+  const int count = gridItemCount();
+  if (gridCellsPerPage <= 0 || count <= gridCellsPerPage) return;  // everything already fits one page
+  const int pageCount = (count + gridCellsPerPage - 1) / gridCellsPerPage;
+  const int delta = dir == MappedInputManager::SwipeDir::Up ? 1 : -1;
+  const int next = std::clamp(gridPage + delta, 0, pageCount - 1);
+  if (next == gridPage) return;
+  gridPage = next;
+  requestUpdate();
+}
+
+fui::CoverGridItem BookshelfActivity::provideGridItem(const uint16_t pageIndex, void* user) {
   auto* self = static_cast<BookshelfActivity*>(user);
+  // drawCollections() hands coverGrid() only the current page's own slice
+  // (never more than HomeCoverCache::MAX_COVERS items), so pageIndex is
+  // page-relative; gridTopIndex is that page's first absolute index.
+  const uint16_t index = static_cast<uint16_t>(pageIndex + self->gridTopIndex);
   fui::CoverGridItem item;
   item.actionValue = static_cast<int16_t>(index);
   if (self->openSeriesGroup >= 0 && self->openSeriesGroup < static_cast<int>(self->seriesGroups.size())) {
@@ -531,9 +563,13 @@ fui::CoverGridItem BookshelfActivity::provideGridItem(const uint16_t index, void
 }
 
 bool BookshelfActivity::gridCoverPainter(fui::DrawTarget&, const fui::Rect rect, const fui::CoverGridItem&,
-                                         const uint16_t index, void* user) {
+                                         const uint16_t pageIndex, void* user) {
   auto* self = static_cast<BookshelfActivity*>(user);
-  const size_t slot = static_cast<size_t>(index - self->gridTopIndex);
+  // pageIndex is already page-relative (0..pageSize-1, always <= MAX_COVERS)
+  // -- exactly the slot HomeCoverCache needs; gridTopIndex recovers the
+  // absolute index into seriesGroups/group.books for data lookups.
+  const uint16_t index = static_cast<uint16_t>(pageIndex + self->gridTopIndex);
+  const size_t slot = pageIndex;
   if (self->openSeriesGroup >= 0 && self->openSeriesGroup < static_cast<int>(self->seriesGroups.size())) {
     const auto& group = self->seriesGroups[static_cast<size_t>(self->openSeriesGroup)];
     if (index >= group.books.size()) return false;
@@ -732,14 +768,24 @@ void BookshelfActivity::drawCollections(UiApp::ScreenType& screen) {
     screen.target().text(headerRect, caption, headerText);
   }
 
+  // A real cover thumbnail is drawn through HomeCoverCache's fixed, small
+  // slot table (MAX_COVERS) -- fitCoverGrid's own shrink-to-fit sizing would
+  // happily pack far more than that onto one screen (it only cares about
+  // physical space, not the cache), silently leaving every slot past
+  // MAX_COVERS with no cover art at all. Capping the per-page count at
+  // MAX_COVERS, and hitting coverGrid() with only that page's own slice
+  // (never the full list + a scrolling topIndex), is what actually bounds
+  // it -- not just the swipe/page-index bookkeeping below.
+  const bool mayPaginate = count > static_cast<int>(HomeCoverCache::MAX_COVERS);
+  fui::Rect pageIndicatorRect{};
+  if (mayPaginate) pageIndicatorRect = screen.takeBottom(PAGE_INDICATOR_HEIGHT, theme.spaceSm);
+
   coverCache.prepare();
   gridBadgeText = theme.smallText;
 
   fui::CoverGridProps grid;
   grid.itemProvider = &BookshelfActivity::provideGridItem;
   grid.itemProviderUserData = this;
-  grid.count = static_cast<uint16_t>(count);
-  grid.topIndex = 0;  // v1: first page only -- scroll/paging is a follow-up
   grid.action = ACTION_GRID;
   grid.inputMask = fui::InputTouch;
   grid.columns = GRID_COLUMNS;
@@ -748,9 +794,32 @@ void BookshelfActivity::drawCollections(UiApp::ScreenType& screen) {
   grid.coverPainter = &BookshelfActivity::gridCoverPainter;
   grid.coverPainterUserData = this;
   const auto bodyRect = screen.body();
-  fui::fitCoverGrid(bodyRect, count, screen.target().lineHeight(grid.titleText.font), 200, grid);
-  gridTopIndex = grid.topIndex;
+  fui::fitCoverGrid(bodyRect, std::min(count, static_cast<int>(HomeCoverCache::MAX_COVERS)),
+                    screen.target().lineHeight(grid.titleText.font), 200, grid);
+
+  const int geometricCellsVisible = static_cast<int>(
+      fui::coverGridVisibleCells(bodyRect, grid.columns, grid.rowHeight, grid.rowGap >= 0 ? grid.rowGap : grid.gap));
+  gridCellsPerPage = std::max(1, std::min(geometricCellsVisible, static_cast<int>(HomeCoverCache::MAX_COVERS)));
+  const int pageCount = (count + gridCellsPerPage - 1) / gridCellsPerPage;
+  gridPage = std::clamp(gridPage, 0, std::max(0, pageCount - 1));
+  const int pageStart = gridPage * gridCellsPerPage;
+  const int pageSize = std::min(gridCellsPerPage, count - pageStart);
+
+  gridTopIndex = static_cast<uint16_t>(pageStart);  // this page's first absolute index
+  grid.count = static_cast<uint16_t>(pageSize);     // only this page's items reach coverGrid()
+  grid.topIndex = 0;
+  grid.scrollIndicator = false;  // discrete fixed-size pages, not a continuous scroll -- our own label below instead
+
   fui::coverGrid(screen.frame(), bodyRect, grid);
+
+  if (pageCount > 1) {
+    char label[24];
+    snprintf(label, sizeof(label), "%d / %d", gridPage + 1, pageCount);
+    auto labelStyle = theme.smallText;
+    labelStyle.align = fui::TextAlign::Center;
+    labelStyle.maxLines = 1;
+    screen.target().text(pageIndicatorRect, label, labelStyle);
+  }
 }
 
 void BookshelfActivity::buildScreen(UiApp::ScreenType& screen) {
