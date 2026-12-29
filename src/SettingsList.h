@@ -1262,6 +1262,16 @@ inline std::vector<SettingInfo> buildGroupedDisplaySettingsList(const std::vecto
   if (SETTINGS.supportsLibraryFileBrowserSwap()) {
     addDisplaySetting(StrId::STR_SWAP_LIBRARY_FILE_BROWSER);
   }
+  // Defined in the base settings array (SettingsList.cpp) since the Bookshelf
+  // series-stacking phase, but never added to this screen's own allowlist --
+  // the toggle has been completely unreachable on-device the whole time
+  // (found via this session's own audit, trying to test it through the real
+  // Settings UI rather than a staged settings.json, the way every earlier
+  // Bookshelf phase's own testing happened to bypass it). Matches the exact
+  // "defined + category-tagged is not the same as wired into this screen's
+  // own build...SettingsList() allowlist" failure mode this project has hit
+  // before for a different setting -- see CLAUDE.md's Bookshelf entry.
+  addDisplaySetting(StrId::STR_SERIES_COLLECTIONS);
   addDisplaySetting(StrId::STR_UI_SCALE);
   addDisplaySetting(StrId::STR_SUNLIGHT_FADING_FIX);
   addDisplaySetting(StrId::STR_COMPANION_ENABLED);

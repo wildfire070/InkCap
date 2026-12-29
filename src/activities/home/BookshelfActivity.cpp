@@ -1391,7 +1391,29 @@ void BookshelfActivity::showNavMenu() {
     } else if (selected == 1) {
       openFileBrowser();
     } else if (selected == 2) {
-      activityManager.pushActivity(makeUniqueNoThrow<SettingsActivity>(renderer, mappedInput));
+      // SettingsActivity::closeRootSettings() calls onGoHome() -- a full
+      // activityManager.goHome(), tearing down and clearing the WHOLE
+      // activity stack -- unless constructed with returnToParentOnClose=true,
+      // in which case it calls finishToParent() instead, an ordinary pop.
+      // Confirmed by tracing a real eink-qemu run with temporary diagnostics:
+      // a bare pushActivity()/startActivityForResult() call here still went
+      // through onGoHome() on the way out (this activity's own `this` pointer
+      // changed across the round trip, proving a fresh instance, not the same
+      // one resuming) -- the push/pop-based result handler never even fired.
+      // returnToParentOnClose=true is the real escape hatch; FrontlightPanel-
+      // Activity::openGlobalSettings() already uses the identical
+      // construct-with-true-then-startActivityForResult() pattern for the
+      // same reason. With it, returning here correctly resumes this same
+      // activity (the tab the user was on stays selected) and the handler
+      // below actually runs, re-checking content for anything Settings
+      // changed that this tab's own display depends on (e.g.
+      // SETTINGS.seriesCollections).
+      startActivityForResult(makeUniqueNoThrow<SettingsActivity>(renderer, mappedInput, /*dismissOnUpSwipe=*/false,
+                                                                 /*returnToParentOnClose=*/true),
+                             [this](const ActivityResult&) {
+                               rebuildCurrentTabContent();
+                               requestUpdate();
+                             });
     } else {
       requestUpdate();
     }
