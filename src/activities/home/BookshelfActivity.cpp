@@ -36,6 +36,16 @@ constexpr int16_t PREVIEW_HEIGHT = 96;
 constexpr int16_t SERIES_HEADER_HEIGHT = 32;
 constexpr int16_t PAGE_INDICATOR_HEIGHT = 28;
 constexpr int GRID_COLUMNS = 3;
+// drawFeatured() draws at most this many cards in a single row; must match
+// exactly what rebuildRows()'s own classify() collects into `featured`, not
+// just be >= it -- found via eink-qemu with a 3-pinned-book fixture: the 3rd
+// pinned book was collected into `featured` (whose own cap used to be a
+// separate, larger "4") but never drawn (drawFeatured() only ever draws
+// std::min(count, 2)), and classify() routed it away from spineBooks too,
+// so it was invisible on this tab, full stop -- not featured, not listed,
+// not tappable from here at all. One shared constant, used by both, so the
+// two can't drift apart like this again.
+constexpr size_t MAX_FEATURED_SHOWN = 2;
 // A trailing, non-content slot on the same TabBarProps row as the real tabs
 // (whose own values are plain indices into the tabs vector, 0..size()-1, so
 // this sits well outside that range): "Menu" opens a dropdown with Add Tab /
@@ -138,8 +148,13 @@ void BookshelfActivity::rebuildRows() {
 
   const auto& activeTab = tabs[static_cast<size_t>(currentTabIndex)];
   const auto classify = [this](RecentBook&& book, std::string&& folder) {
-    if (isCurrentlyReading(book.path) || book.pinned) {
-      if (featured.size() < 4) featured.push_back(std::move(book));
+    // A pinned/currently-reading book beyond MAX_FEATURED_SHOWN falls through
+    // to the regular list instead of being dropped -- still fully visible and
+    // tappable there, just not face-out. Up to MAX_PINNED_BOOKS (5) can be
+    // pinned at once, well past what any single row of featured cards could
+    // show, so this is a real, reachable case, not a defensive-only guard.
+    if ((isCurrentlyReading(book.path) || book.pinned) && featured.size() < MAX_FEATURED_SHOWN) {
+      featured.push_back(std::move(book));
       return;
     }
     spineBooks.push_back({std::move(book), std::move(folder)});
@@ -938,7 +953,7 @@ fui::Rect BookshelfActivity::drawFeatured(UiApp::ScreenType& screen, fui::Rect r
   const auto& theme = screen.theme();
   const int count = static_cast<int>(featured.size());
   if (count == 0) return rect;
-  const int visible = std::min(count, 2);
+  const int visible = std::min(count, static_cast<int>(MAX_FEATURED_SHOWN));
   const int16_t slotWidth = static_cast<int16_t>(rect.width / visible);
   for (int i = 0; i < visible; ++i) {
     const auto& book = featured[static_cast<size_t>(i)];
