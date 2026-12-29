@@ -128,7 +128,7 @@ class BookshelfActivity final : public Activity {
   bool ensureIndexReady();
   void rebuildRows();
   void rebuildSeriesGroups();
-  void rebuildSingleSeriesGroup(const std::string& seriesKey);
+  void rebuildSingleSeriesGroup(const std::string& seriesKey, const std::string& displayName);
   void rebuildCurrentTabContent();
   int rowCount() const { return static_cast<int>(spineBooks.size()); }
   int gridItemCount() const;

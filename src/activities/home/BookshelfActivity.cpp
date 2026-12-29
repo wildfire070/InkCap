@@ -315,7 +315,19 @@ void BookshelfActivity::rebuildSeriesGroups() {
 // books since it was pinned -- drawCollections()'s own gridItemCount()==0
 // branch already shows STR_COLLECTIONS_EMPTY for that, same as a real
 // Collections tab with no qualifying series at all.
-void BookshelfActivity::rebuildSingleSeriesGroup(const std::string& seriesKey) {
+//
+// displayName is the caller's already-resolved tabLabel(t) for this tab, not
+// re-derived here from SERIES_NAME_OVERRIDES directly -- confirmed live via
+// eink-qemu that these can disagree: a PinnedSeries tab's own rename (long-
+// press the tab itself) only ever set TabDef::name, while this function used
+// to always show SERIES_NAME_OVERRIDES.displayNameFor(seriesKey) regardless,
+// so the drill-down header kept showing the OLD/series-level name even after
+// the tab bar correctly showed the new one. A pinned tab has no stack tile of
+// its own to long-press (see showStackMenu()'s comment), so the series-level
+// rename can only ever come from the real Collections tab elsewhere -- using
+// tabLabel()'s own name-then-series-override priority here picks up either
+// kind of rename correctly, the same single source of truth the tab bar uses.
+void BookshelfActivity::rebuildSingleSeriesGroup(const std::string& seriesKey, const std::string& displayName) {
   seriesGroups.clear();
   openSeriesGroup = -1;
   coverCache.invalidate();
@@ -379,7 +391,7 @@ void BookshelfActivity::rebuildSingleSeriesGroup(const std::string& seriesKey) {
     return a.book.title < b.book.title;
   });
 
-  SeriesGroup group{seriesKey, SERIES_NAME_OVERRIDES.displayNameFor(seriesKey), {}, {}};
+  SeriesGroup group{seriesKey, displayName, {}, {}};
   for (auto& c : candidates) {
     group.positionLabels.push_back(c.hasPosition ? formatSeriesPosition(c.position) : std::string());
     group.books.push_back(std::move(c.book));
@@ -398,7 +410,7 @@ void BookshelfActivity::rebuildCurrentTabContent() {
       rebuildSeriesGroups();
       break;
     case HomeTabsStore::Source::PinnedSeries:
-      rebuildSingleSeriesGroup(t.series);
+      rebuildSingleSeriesGroup(t.series, tabLabel(t));
       break;
     case HomeTabsStore::Source::Home:
     case HomeTabsStore::Source::Recent:
@@ -1310,6 +1322,19 @@ void BookshelfActivity::promptRenameTab(const int index) {
     // promptRenameSeries()/SeriesNameOverrideStore already use.
     tabs[static_cast<size_t>(index)].name = input->text;
     persistTabs();
+    // A PinnedSeries tab's own drill-down header is built from tabLabel(t)
+    // too (see rebuildSingleSeriesGroup()'s own comment for why), but that
+    // value is only as fresh as the last rebuild -- renaming the tab you're
+    // NOT currently viewing is fine, since switching into it later rebuilds
+    // naturally, but renaming the tab you ARE viewing right now needs an
+    // explicit rebuild here, or the header would keep showing the old name
+    // until some unrelated event happened to trigger one. Confirmed live:
+    // without this, the tab bar updated immediately but the header below it
+    // did not. Other tab sources have no such content-level name dependency,
+    // so skip the real cost of a full rebuild for them.
+    if (index == currentTabIndex && tabs[static_cast<size_t>(index)].source == HomeTabsStore::Source::PinnedSeries) {
+      rebuildCurrentTabContent();
+    }
     requestUpdate();
   });
 }
