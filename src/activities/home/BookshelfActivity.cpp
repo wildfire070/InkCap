@@ -170,6 +170,16 @@ void BookshelfActivity::rebuildRows() {
           std::string folder = pathScratch.substr(1, secondSlash - 1);
           if (folder.empty() || folder.front() == '.') continue;
           if (activeTab.source == HomeTabsStore::Source::Folder && folder != activeTab.folder) continue;
+          // The index can be stale (a book deleted/renamed/moved since the last
+          // library scan -- invalidateLibraryIndex() only sets a dirty flag,
+          // it doesn't rebuild on the spot, and ensureIndexReady() never
+          // re-checks that flag once already open, unlike LibraryActivity's
+          // own refreshIndexIfNeeded()). Confirmed live: deleting a book from
+          // this very tab's own long-press menu left it still listed here,
+          // tappable, until this activity was torn down and re-entered.
+          // Matches NextBookFinder::findNextInSeries()'s identical fix for
+          // the same class of bug.
+          if (!Storage.exists(pathScratch.c_str())) continue;
           if (!index.readDisplayText(record, title, author)) continue;
           RecentBook book;
           book.path = pathScratch;
@@ -239,6 +249,8 @@ void BookshelfActivity::rebuildSeriesGroups() {
                             ? index.readPath(record, pathScratch, folderCheckpointOffsets.get(), folderCheckpointStride)
                             : index.readPath(record, pathScratch);
     if (!pathOk) continue;
+    // Same stale-index guard as rebuildRows() -- see its own comment for why.
+    if (!Storage.exists(pathScratch.c_str())) continue;
     if (!index.readDisplayText(record, title, author)) continue;
     uint32_t positionBits = library::CLIX_UNKNOWN_SERIES_POSITION;
     const bool hasPosition =
@@ -329,6 +341,9 @@ void BookshelfActivity::rebuildSingleSeriesGroup(const std::string& seriesKey) {
                             ? index.readPath(record, pathScratch, folderCheckpointOffsets.get(), folderCheckpointStride)
                             : index.readPath(record, pathScratch);
     if (!pathOk) continue;
+    // Same stale-index guard as rebuildRows()/rebuildSeriesGroups() -- see
+    // the former's own comment for why.
+    if (!Storage.exists(pathScratch.c_str())) continue;
     if (!index.readDisplayText(record, title, author)) continue;
     uint32_t positionBits = library::CLIX_UNKNOWN_SERIES_POSITION;
     const bool hasPosition =
@@ -1331,6 +1346,12 @@ std::vector<std::string> BookshelfActivity::availableFoldersForNewTab() {
     if (secondSlash == std::string::npos) continue;
     std::string folder = path.substr(1, secondSlash - 1);
     if (folder.empty() || folder.front() == '.') continue;
+    // Same stale-index guard as rebuildRows() -- see its own comment for why.
+    // Narrower consequence here (a folder whose only books were all deleted
+    // would otherwise still be offered as addable, becoming a real but
+    // permanently-empty tab) than the row/grid-item staleness this guards
+    // against elsewhere, but the same root cause, so the same fix.
+    if (!Storage.exists(path.c_str())) continue;
     if (std::find(result.begin(), result.end(), folder) == result.end()) result.push_back(folder);
   }
   std::sort(result.begin(), result.end());
