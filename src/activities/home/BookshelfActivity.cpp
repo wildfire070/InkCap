@@ -814,6 +814,17 @@ void BookshelfActivity::handleGridSwipe(const MappedInputManager::SwipeDir dir) 
   const int next = std::clamp(gridPage + delta, 0, pageCount - 1);
   if (next == gridPage) return;
   gridPage = next;
+  // HomeCoverCache's slots are keyed by the on-screen cell position
+  // (0..pageSize-1, see gridCoverPainter()'s own comment), not by which book
+  // is shown there -- a different page reuses the exact same slot indices
+  // for completely different books, and HomeCoverCache::paint()'s own
+  // cache-hit check only compares the requested rect, never a path/identity.
+  // Without this, slot N's cache entry from the page just left (still
+  // "valid", same rect, since cell geometry doesn't change between pages)
+  // would be blitted back for slot N's new book on this page -- confirmed
+  // live via a temporary cache-hit/miss log: every slot on the 2nd page of
+  // an 11-series fixture reported a HIT on its very first render there.
+  coverCache.invalidate();
   requestUpdate();
 }
 
