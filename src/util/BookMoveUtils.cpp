@@ -176,7 +176,16 @@ std::string archiveBook(const std::string& srcPath) {
   const std::string author = epub.getAuthor();
 
   // Written before the move so it rides along with the cache dir rename below.
-  Storage.writeFile((oldCachePath + "/" + ARCHIVED_FROM_MARKER).c_str(), srcPath.c_str());
+  // A never-opened book has no cache dir yet -- create it first, or the write
+  // silently fails on a filesystem that needs the parent to already exist,
+  // leaving the book archived with no way back (restoreBook() always fails
+  // its own marker check). Bail out before the rename rather than archive a
+  // book that could never be restored.
+  if ((!Storage.exists(oldCachePath.c_str()) && !Storage.mkdir(oldCachePath.c_str())) ||
+      !Storage.writeFile((oldCachePath + "/" + ARCHIVED_FROM_MARKER).c_str(), srcPath.c_str())) {
+    LOG_ERR("BookMove", "Could not write archived-from marker for %s", srcPath.c_str());
+    return "";
+  }
 
   if (!Storage.rename(srcPath.c_str(), dstPath.c_str())) {
     LOG_ERR("BookMove", "Failed to archive %s -> %s", srcPath.c_str(), dstPath.c_str());

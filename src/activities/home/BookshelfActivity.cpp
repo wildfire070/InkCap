@@ -17,11 +17,15 @@
 #include "activities/settings/SettingsActivity.h"
 #include "activities/util/ConfirmationActivity.h"
 #include "activities/util/KeyboardEntryActivity.h"
+#include "Ao3MarkedForLaterStore.h"
+#include "CrossPointState.h"
 #include "FavouriteBooksStore.h"
 #include "components/UIThemeTokens.h"
 #include "components/UITheme.h"
 #include "components/UiAppHelpers.h"
 #include "components/icons/listIcons.h"
+#include "util/Ao3ArchiveUtils.h"
+#include "util/BookMoveUtils.h"
 
 namespace fui = freeink::ui;
 
@@ -556,24 +560,130 @@ void BookshelfActivity::showBookActionMenu(const std::string& path, const std::s
             reloadAfterBookAction();
             return;
           }
-          case FileBrowserAction::ArchiveBook:
-          case FileBrowserAction::RestoreBook:
-          case FileBrowserAction::ArchiveFic:
-          case FileBrowserAction::RestoreFic:
-          case FileBrowserAction::SyncProgress:
+          case FileBrowserAction::SyncProgress: {
+            // No reload after: every successful path inside syncProgress()
+            // navigates away from this activity entirely (a network reboot
+            // for EPUB, a replaced StatsUploadActivity for XTC, or Settings
+            // for missing credentials) -- matching HomeActivity's own
+            // identical SyncProgress handler, which does the same. Only the
+            // early error returns (unsupported file, OOM, failed save) stay
+            // here, and those already draw their own toast internally.
+            PendingOverlayResume resume;
+            resume.origin = PendingOverlayOrigin::Home;
+            BookActions::syncProgress(renderer, mappedInput, path, std::move(resume));
+            return;
+          }
           case FileBrowserAction::SendNearby:
-          case FileBrowserAction::MarkForLater:
+            activityManager.goToNearbyBookSend(path, false);
+            return;
+          case FileBrowserAction::MarkForLater: {
+            const RecentBook data = RECENT_BOOKS.getDataFromBook(path);
+            AO3_MARKED_FOR_LATER_STORE.addBook(path, data.title, data.author);
+            reloadAfterBookAction();
+            return;
+          }
           case FileBrowserAction::UnmarkForLater:
+            AO3_MARKED_FOR_LATER_STORE.removeByPath(path);
+            reloadAfterBookAction();
+            return;
+          case FileBrowserAction::ArchiveFic: {
+            // Archiving moves the file out of its current folder -- less
+            // casually reversible than Restore, so confirm first, same as
+            // FileBrowserActivity's identical case.
+            const RecentBook data = RECENT_BOOKS.getDataFromBook(path);
+            startActivityForResult(
+                makeUniqueNoThrow<ConfirmationActivity>(renderer, mappedInput, std::string(tr(STR_ARCHIVE_PROMPT_TITLE)),
+                                                        std::string(tr(STR_ARCHIVE_PROMPT_BODY))),
+                [this, path, data](const ActivityResult& confirmation) {
+                  RenderLock innerLock;
+                  if (!confirmation.isCancelled) {
+                    if (Ao3ArchiveUtils::archiveFic(path, data.title, data.author).empty()) {
+                      BookActions::drawToast(renderer, tr(STR_ERROR_GENERAL_FAILURE));
+                    }
+                  }
+                  reloadAfterBookAction();
+                });
+            return;
+          }
+          case FileBrowserAction::RestoreFic:
+            startActivityForResult(
+                makeUniqueNoThrow<ConfirmationActivity>(renderer, mappedInput, std::string(tr(STR_RESTORE_TITLE)),
+                                                        std::string(tr(STR_RESTORE_BODY))),
+                [this, path](const ActivityResult& confirmation) {
+                  RenderLock innerLock;
+                  if (!confirmation.isCancelled) {
+                    bool reindexFailed = false;
+                    if (Ao3ArchiveUtils::restoreFic(path, &reindexFailed).empty()) {
+                      BookActions::drawToast(renderer, tr(STR_ERROR_GENERAL_FAILURE));
+                    } else if (reindexFailed) {
+                      // The move succeeded -- the fic really is back -- but the
+                      // re-scrape failed for some other reason (OOM, corrupt
+                      // epub, etc.). Surfaced distinctly from a move failure,
+                      // same alert FileBrowserActivity's identical case shows.
+                      const size_t lastSlash = path.rfind('/');
+                      const std::string fileName = lastSlash != std::string::npos ? path.substr(lastSlash + 1) : path;
+                      snprintf(APP_STATE.pendingAlertTitle, sizeof(APP_STATE.pendingAlertTitle), "%s",
+                              tr(STR_RESTORE_REINDEX_FAILED_TITLE));
+                      snprintf(APP_STATE.pendingAlertBody, sizeof(APP_STATE.pendingAlertBody),
+                              tr(STR_RESTORE_REINDEX_FAILED_BODY), fileName.c_str());
+                      APP_STATE.pendingAlertGoHomeOnBack.store(false, std::memory_order_relaxed);
+                      APP_STATE.hasPendingAlert.store(true, std::memory_order_release);
+                    }
+                  }
+                  reloadAfterBookAction();
+                });
+            return;
+          case FileBrowserAction::ArchiveBook:
+            // Standalone action, independent of Mark as Finished -- same
+            // confirmation as ArchiveFic above, since moving the file out of
+            // its current folder is equally not casually reversible.
+            startActivityForResult(
+                makeUniqueNoThrow<ConfirmationActivity>(renderer, mappedInput, std::string(tr(STR_ARCHIVE_PROMPT_TITLE)),
+                                                        std::string(tr(STR_ARCHIVE_PROMPT_BODY))),
+                [this, path](const ActivityResult& confirmation) {
+                  RenderLock innerLock;
+                  if (!confirmation.isCancelled) {
+                    const std::string newPath = BookMoveUtils::archiveBook(path);
+                    if (newPath.empty()) {
+                      BookActions::drawToast(renderer, tr(STR_ERROR_GENERAL_FAILURE));
+                    } else {
+                      // Two-way sync: archiving also marks the book Finished,
+                      // silently -- confirming the archive itself is the only
+                      // prompt this needs, same as FileBrowserActivity's case.
+                      BookActions::setBookCompletedOnDisk(newPath, true);
+                    }
+                  }
+                  reloadAfterBookAction();
+                });
+            return;
+          case FileBrowserAction::RestoreBook:
+            startActivityForResult(
+                makeUniqueNoThrow<ConfirmationActivity>(renderer, mappedInput, std::string(tr(STR_RESTORE_TITLE)),
+                                                        std::string(tr(STR_RESTORE_BODY))),
+                [this, path](const ActivityResult& confirmation) {
+                  RenderLock innerLock;
+                  if (!confirmation.isCancelled) {
+                    const std::string newPath = BookMoveUtils::restoreBook(path);
+                    if (newPath.empty()) {
+                      BookActions::drawToast(renderer, tr(STR_ERROR_GENERAL_FAILURE));
+                    } else {
+                      // Two-way sync: restoring also marks the book Unfinished, silently.
+                      BookActions::setBookCompletedOnDisk(newPath, false);
+                    }
+                  }
+                  reloadAfterBookAction();
+                });
+            return;
           case FileBrowserAction::ToggleBookStatsTracking:
           case FileBrowserAction::ReadingStats:
           case FileBrowserAction::DeleteCache:
           case FileBrowserAction::DeleteStats:
           case FileBrowserAction::EpubRenderMode:
           case FileBrowserAction::ResetReaderSettings:
-            // Not yet wired into the Bookshelf long-press menu (Phase 1 scope:
-            // PinToHome/UnpinFromHome, BookInfo, ToggleCompleted, Rename, Delete,
-            // plus RemoveFromRecents when shown). BookActions::handleBookAction()
-            // above already owns the first four of these when it applies.
+            // Structurally unreachable here: BookActions::handleBookAction()
+            // above already owns every one of these and always returns true
+            // for them, so the switch never actually sees them. Kept only to
+            // satisfy -Wswitch's exhaustiveness check.
             reloadAfterBookAction();
             return;
           case FileBrowserAction::PinFavorite:
