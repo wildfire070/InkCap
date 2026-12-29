@@ -1084,6 +1084,13 @@ fui::Rect BookshelfActivity::drawFeatured(UiApp::ScreenType& screen, fui::Rect r
     card.author = book.author.empty() ? nullptr : book.author.c_str();
     card.action = ACTION_FEATURED;
     card.value = static_cast<int16_t>(i);
+    // Needs the patch_book_card_longpress.py build-time patch: plain
+    // fui::bookCard() hardcodes InputDefault (no InputLongPress bit), which
+    // left onFeaturedEvent()'s own, already-correct event.longPress branch
+    // permanently unreachable -- a pinned/currently-reading book could never
+    // open its action menu at all, only ArchiveBook/RestoreBook/the other
+    // menu items added once this was the only remaining gap.
+    card.inputMask = fui::InputTouch | fui::InputLongPress;
     card.styles = theme.listRow;
     card.titleText = theme.bodyText;
     card.titleText.maxLines = 2;
