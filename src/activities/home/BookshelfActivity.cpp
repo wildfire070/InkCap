@@ -527,10 +527,14 @@ void BookshelfActivity::showBookActionMenu(const std::string& path, const std::s
                 [this, path](const ActivityResult& confirmation) {
                   RenderLock innerLock;
                   if (!confirmation.isCancelled) {
-                    BookActions::clearFileMetadata(path);
-                    Storage.remove(path.c_str());
-                    library::invalidateLibraryIndex();
-                    RECENT_BOOKS.removeByPath(path);
+                    // BookActions::deleteFile(), not a hand-rolled subset of its
+                    // own steps -- FileBrowserActivity::promptDeleteFile()'s
+                    // identical case routes through this same shared helper,
+                    // which also clears SyncPending/BookSyncFile/ImageFolderIndex/
+                    // sdFontSystem state for the deleted path on top of the
+                    // remove+invalidateLibraryIndex+clearFileMetadata sequence
+                    // this case used to inline (and only that subset of).
+                    if (BookActions::deleteFile(path)) RECENT_BOOKS.removeByPath(path);
                   }
                   reloadAfterBookAction();
                 });
@@ -552,12 +556,54 @@ void BookshelfActivity::showBookActionMenu(const std::string& path, const std::s
             reloadAfterBookAction();
             return;
           case FileBrowserAction::RemoveFromRecents:
-            if (RECENT_BOOKS.removeByPath(path)) reloadAfterBookAction();
+            // Confirmed first, matching LibraryActivity::promptRemoveBook()'s
+            // identical case exactly -- this used to be an instant, silent
+            // removal with no confirmation of any kind, unlike every other
+            // reachable caller of this same action.
+            startActivityForResult(
+                makeUniqueNoThrow<ConfirmationActivity>(
+                    renderer, mappedInput, std::string(tr(STR_REMOVE_FROM_RECENTS_ACTION)) + "?", title),
+                [this, path](const ActivityResult& confirmation) {
+                  RenderLock innerLock;
+                  if (!confirmation.isCancelled && RECENT_BOOKS.removeByPath(path)) {
+                    reloadAfterBookAction();
+                  }
+                });
             return;
           case FileBrowserAction::ToggleCompleted: {
-            bool completed = false;
-            BookActions::toggleBookCompleted(path, title, completed, true);
-            reloadAfterBookAction();
+            auto applyToggle = [this, path, title](const bool allowMove) {
+              bool completed = false;
+              BookActions::toggleBookCompleted(path, title, completed, allowMove);
+              reloadAfterBookAction();
+            };
+            // Finishing a book with "Move Finished Books to Archive Folder" on
+            // asks first; declining still marks it finished and leaves the
+            // file where it is. Matches FileBrowserActivity's/LibraryActivity's
+            // identical gate exactly -- missing here, this case used to pass
+            // allowMove=true unconditionally, silently moving the file with no
+            // confirmation whenever that setting was on.
+            if (BookActions::completingWouldArchive(path)) {
+              startActivityForResult(
+                  makeUniqueNoThrow<ConfirmationActivity>(renderer, mappedInput, std::string(tr(STR_ARCHIVE_PROMPT_TITLE)),
+                                                          std::string(tr(STR_ARCHIVE_PROMPT_BODY))),
+                  [applyToggle](const ActivityResult& confirmation) {
+                    RenderLock innerLock;
+                    applyToggle(!confirmation.isCancelled);
+                  });
+              return;
+            }
+            // Symmetric direction: un-finishing a book already in /Archive asks before moving it back out.
+            if (BookActions::uncompletingWouldRestore(path)) {
+              startActivityForResult(
+                  makeUniqueNoThrow<ConfirmationActivity>(renderer, mappedInput, std::string(tr(STR_RESTORE_TITLE)),
+                                                          std::string(tr(STR_RESTORE_BODY))),
+                  [applyToggle](const ActivityResult& confirmation) {
+                    RenderLock innerLock;
+                    applyToggle(!confirmation.isCancelled);
+                  });
+              return;
+            }
+            applyToggle(true);
             return;
           }
           case FileBrowserAction::SyncProgress: {
