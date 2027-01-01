@@ -1668,6 +1668,35 @@ void BookshelfActivity::showNavMenu() {
       startActivityForResult(makeUniqueNoThrow<SettingsActivity>(renderer, mappedInput, /*dismissOnUpSwipe=*/false,
                                                                  /*returnToParentOnClose=*/true),
                              [this](const ActivityResult&) {
+                               // The fast in-place resume above only covers
+                               // content Settings can change WHILE staying on
+                               // Bookshelf (e.g. seriesCollections) -- it says
+                               // nothing about the UI Theme row itself.
+                               // Picking a different theme here used to leave
+                               // this same stale BookshelfActivity on screen
+                               // (confirmed live via eink-qemu: Display > UI
+                               // Theme > Lyra > back still showed Bookshelf's
+                               // own Recent/Home/Collections/Menu tab bar, not
+                               // Lyra's Home screen) until some later,
+                               // unrelated navigation happened to call
+                               // goHome() and pick up the change -- every
+                               // OTHER Home theme avoids this because its own
+                               // Settings entry point (ActivityManager::
+                               // goToSettings(), from HomeActivity's Settings
+                               // menu item) always tears down via the full
+                               // onGoHome() path instead, so it is never
+                               // sitting on a stale activity to fall out of
+                               // sync with uiTheme to begin with. Re-dispatch
+                               // here only if the theme actually changed away
+                               // from Bookshelf -- goHome() itself re-checks
+                               // SETTINGS.uiTheme and constructs whichever
+                               // theme's Home activity is now selected,
+                               // replacing this one; staying on Bookshelf
+                               // keeps the fast, tab-preserving resume.
+                               if (SETTINGS.uiTheme != CrossPointSettings::UI_THEME::BOOKSHELF) {
+                                 activityManager.goHome();
+                                 return;
+                               }
                                rebuildCurrentTabContent();
                                requestUpdate();
                              });
