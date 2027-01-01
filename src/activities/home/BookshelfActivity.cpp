@@ -301,12 +301,8 @@ void BookshelfActivity::showBookActionMenu(const std::string& path, const std::s
           }
           case FileBrowserAction::ArchiveBook:
           case FileBrowserAction::RestoreBook:
-          case FileBrowserAction::ArchiveFic:
-          case FileBrowserAction::RestoreFic:
           case FileBrowserAction::SyncProgress:
           case FileBrowserAction::SendNearby:
-          case FileBrowserAction::MarkForLater:
-          case FileBrowserAction::UnmarkForLater:
           case FileBrowserAction::ToggleBookStatsTracking:
           case FileBrowserAction::ReadingStats:
           case FileBrowserAction::DeleteCache:
