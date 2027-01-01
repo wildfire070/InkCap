@@ -791,6 +791,27 @@ void BookshelfActivity::loop() {
       handleGridSwipe(swipe);
       return;
     }
+  } else {
+    // Same reasoning as the grid branch above, for the plain spine list
+    // (Home/Recent/Folder): screen.list()'s own overflow scroll indicator is
+    // a visual cue only, with no touch target of its own -- swiping is the
+    // only way to reach rows past the first screenful, matching
+    // LibraryActivity's own identical swipe-then-listNav.scrollBy() pattern.
+    // This was simply never wired up here at all -- confirmed live via
+    // eink-qemu with an 18-book Recent list: the first ~10 rows rendered
+    // (with the scroll indicator correctly showing more below), but
+    // swipe:up produced a byte-identical screenshot, not a scroll, leaving
+    // every row past the first screenful permanently unreachable on any
+    // Home/Recent/Folder tab with more books than fit one screen.
+    const auto swipe = mappedInput.wasSwipe();
+    if (swipe == MappedInputManager::SwipeDir::Up || swipe == MappedInputManager::SwipeDir::Down) {
+      listNav.top = topIndex;
+      const int page = listNav.pageRowsFor(rowCount());
+      listNav.scrollBy(swipe == MappedInputManager::SwipeDir::Up ? page : -page, rowCount());
+      topIndex = listNav.top;
+      requestUpdate();
+      return;
+    }
   }
   fui::ActionEvent event{};
   const auto snapshot = touchSnapshotFrom(mappedInput);
