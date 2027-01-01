@@ -165,9 +165,18 @@ void BookshelfActivity::rebuildRows() {
   };
 
   if (activeTab.source == HomeTabsStore::Source::Recent) {
+    // RECENT_BOOKS.getBooks() is already most-recently-opened-first
+    // (addOrUpdateBook() moves the touched entry to the front); classify()'s
+    // push_back preserves that order into spineBooks as-is. No re-sort here --
+    // an alphabetical std::sort used to run unconditionally on this branch,
+    // silently turning "Recently Opened" into an alphabetical list (confirmed
+    // live via eink-qemu: a recent.json in Zebra/Yankee/Mango/Apple order
+    // rendered as Apple/Mango/Yankee on screen) -- the exact opposite of what
+    // this class's own doc comment promises ("RecentBooksStore's own
+    // chronological list") and of every other Recently-Opened/Recently-Read
+    // view in this codebase (e.g. LibraryActivity's Sort::RecentlyRead, which
+    // reads recentHistoryRow() in store order, never re-sorts by title).
     for (const auto& recent : RECENT_BOOKS.getBooks()) classify(RecentBook(recent), std::string());
-    std::sort(spineBooks.begin(), spineBooks.end(),
-             [](const ShelfRow& a, const ShelfRow& b) { return a.book.title < b.book.title; });
   } else if (ensureIndexReady()) {
     if (!MemoryBudget::hasHeap(MemoryBudget::snapshot(), HOME_WALK_MIN_FREE_HEAP, HOME_WALK_MIN_MAX_ALLOC_HEAP)) {
       LOG_ERR("BOOKSHELF", "Skipping Home walk: heap too tight");
@@ -226,6 +235,15 @@ void BookshelfActivity::rebuildRows() {
 void BookshelfActivity::rebuildSeriesGroups() {
   seriesGroups.clear();
   openSeriesGroup = -1;
+  // switchTab() already resets gridPage alongside openSeriesGroup when the
+  // user explicitly switches tabs; this function can also run for the
+  // CURRENT tab without going through switchTab() at all (deleteTab() on the
+  // active Collections tab, or the active tab shifting when an earlier tab is
+  // deleted) -- reset it here too so a stale page number from whatever this
+  // tab showed before can't carry over (drawCollections()'s own clamp keeps
+  // it in range either way, but a fresh rebuild should start at page 1, not
+  // wherever the previous content happened to leave gridPage).
+  gridPage = 0;
   coverCache.invalidate();
   if (!SETTINGS.seriesCollections || !ensureIndexReady()) return;
   if (!MemoryBudget::hasHeap(MemoryBudget::snapshot(), HOME_WALK_MIN_FREE_HEAP, HOME_WALK_MIN_MAX_ALLOC_HEAP)) {
@@ -334,6 +352,10 @@ void BookshelfActivity::rebuildSeriesGroups() {
 void BookshelfActivity::rebuildSingleSeriesGroup(const std::string& seriesKey, const std::string& displayName) {
   seriesGroups.clear();
   openSeriesGroup = -1;
+  // Same reasoning as rebuildSeriesGroups()'s identical reset -- this can also
+  // run for the current tab without going through switchTab() at all (e.g.
+  // promptRenameTab() rebuilding the active PinnedSeries tab in place).
+  gridPage = 0;
   coverCache.invalidate();
   if (seriesKey.empty() || !ensureIndexReady()) return;
   if (!MemoryBudget::hasHeap(MemoryBudget::snapshot(), HOME_WALK_MIN_FREE_HEAP, HOME_WALK_MIN_MAX_ALLOC_HEAP)) {
