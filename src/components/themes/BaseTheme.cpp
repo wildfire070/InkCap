@@ -1474,7 +1474,18 @@ void BaseTheme::drawOptionPopup(const GfxRenderer& renderer, const char* title, 
       const bool invertText = disabled || (selected ? metrics.optionPopupSelectionLight : true);
       renderer.drawText(optionFontId, textX, textY, labelText, invertText, style);
       // Mark unavailable actions without shading their row like a selection.
-      if (disabled) renderer.drawLine(textX, textY + optionLineHeight / 2, textX + textW, textY + optionLineHeight / 2);
+      // A plain 1px line reads fine through a whole sentence, but for a
+      // single short label (e.g. the A-Z jump picker's one-letter rows) a
+      // line that only spans the glyph's own width looks like part of the
+      // letter, not a mark drawn over it -- 2px thick and extended clearly
+      // past both margins (clamped to the row so a long label elsewhere
+      // never overflows it) reads as a real strikethrough at any length.
+      if (disabled) {
+        constexpr int kStrikeMargin = 12;
+        const int lineX1 = std::max(itemRectX, textX - kStrikeMargin);
+        const int lineX2 = std::min(itemRectX + itemRectW, textX + textW + kStrikeMargin);
+        renderer.drawLine(lineX1, textY + optionLineHeight / 2, lineX2, textY + optionLineHeight / 2, 2, true);
+      }
     }
   }
 
