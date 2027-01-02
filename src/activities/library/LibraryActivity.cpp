@@ -1964,6 +1964,11 @@ void LibraryActivity::showBookActionMenu(const size_t bookIndex, const bool igno
                  case FileBrowserAction::DeleteBookmarks:
                  case FileBrowserAction::DeleteClippings:
                  case FileBrowserAction::Rename:
+                 case FileBrowserAction::AddToCollection:
+                 case FileBrowserAction::RemoveFromCollection:
+                 case FileBrowserAction::SelectBooks:
+                   // Bookshelf-only actions (BookshelfActivity::showBookActionMenu()) --
+                   // this menu never offers them, so they can't reach here.
                    return;
                }
 #pragma GCC diagnostic pop

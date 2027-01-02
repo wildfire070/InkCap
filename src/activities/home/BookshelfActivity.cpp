@@ -34,11 +34,15 @@ constexpr fui::ActionId ACTION_TAB = 1;
 constexpr fui::ActionId ACTION_ROW = 2;
 constexpr fui::ActionId ACTION_FEATURED = 3;
 constexpr fui::ActionId ACTION_GRID = 4;
+constexpr fui::ActionId ACTION_SELECT_BAR = 5;
+constexpr int16_t SELECT_BAR_CANCEL = 0;
+constexpr int16_t SELECT_BAR_ADD = 1;
 constexpr int16_t TAB_BAR_HEIGHT = 44;
 constexpr int16_t FEATURED_HEIGHT = 140;
 constexpr int16_t PREVIEW_HEIGHT = 96;
 constexpr int16_t SERIES_HEADER_HEIGHT = 32;
 constexpr int16_t PAGE_INDICATOR_HEIGHT = 28;
+constexpr int16_t SELECT_BAR_HEIGHT = 56;
 constexpr int GRID_COLUMNS = 3;
 // drawFeatured() draws at most this many cards in a single row; must match
 // exactly what rebuildRows()'s own classify() collects into `featured`, not
@@ -116,11 +120,13 @@ void BookshelfActivity::onEnter() {
     app.setDevice(uiTarget.deviceContext());
     if (RECENT_BOOKS.pruneMissing()) RECENT_BOOKS.saveToFile();
     if (FAVOURITE_BOOKS.pruneMissing()) FAVOURITE_BOOKS.saveToFile();
+    if (USER_COLLECTIONS.pruneMissing()) USER_COLLECTIONS.saveToFile();
     applySharedUiTheme(app, uiTarget);
     app.on(ACTION_TAB, &BookshelfActivity::onTabEvent, this);
     app.on(ACTION_ROW, &BookshelfActivity::onRowEvent, this);
     app.on(ACTION_FEATURED, &BookshelfActivity::onFeaturedEvent, this);
     app.on(ACTION_GRID, &BookshelfActivity::onGridEvent, this);
+    app.on(ACTION_SELECT_BAR, &BookshelfActivity::onSelectBarEvent, this);
     app.setScreen(&BookshelfActivity::listScreen, this);
   }
   indexReady = false;
@@ -245,84 +251,115 @@ void BookshelfActivity::rebuildSeriesGroups() {
   // wherever the previous content happened to leave gridPage).
   gridPage = 0;
   coverCache.invalidate();
-  if (!SETTINGS.seriesCollections || !ensureIndexReady()) return;
-  if (!MemoryBudget::hasHeap(MemoryBudget::snapshot(), HOME_WALK_MIN_FREE_HEAP, HOME_WALK_MIN_MAX_ALLOC_HEAP)) {
-    LOG_ERR("BOOKSHELF", "Skipping Collections walk: heap too tight");
-    return;
-  }
 
-  struct Candidate {
-    std::string series;
-    RecentBook book;
-    float position = 0.0f;
-    bool hasPosition = false;
-  };
-  std::vector<Candidate> candidates;
-
-  // Same bounded-walk setup rebuildRows()/availableFoldersForNewTab() already
-  // use: without it, readPath()'s 2-arg overload rescans the folder table
-  // from folder 0 on every single call, making this whole loop's path-
-  // resolution cost scale with folderCount per candidate instead of a small,
-  // checkpoint-bounded constant -- real on a library with many folders and
-  // many series books, not just theoretical (found via a full source read of
-  // LibraryIndexFile.cpp, not assumed). Falls back to the unbounded 2-arg
-  // call only if checkpoints can't be built at all (e.g. no folders).
-  auto folderCheckpointOffsets = makeUniqueNoThrow<uint32_t[]>(library::LibraryIndexFile::FOLDER_CHECKPOINT_COUNT);
-  uint16_t folderCheckpointStride = 0;
-  const bool haveFolderCheckpoints =
-      folderCheckpointOffsets && index.buildFolderCheckpoints(folderCheckpointOffsets.get(), folderCheckpointStride);
-
-  const uint16_t total = index.bookCount();
-  std::string title;
-  std::string author;
-  std::string seriesScratch;
-  for (uint16_t row = 0; row < total && candidates.size() < MAX_HOME_BOOKS; ++row) {
-    if ((row & 31) == 31) delay(1);
-    const uint16_t ordinal = index.ordinalForRow(library::SortOrder::SeriesAsc, row);
-    library::ClixRecord record{};
-    if (ordinal == UINT16_MAX || !index.readRecord(ordinal, record)) continue;
-    if (!index.readSeries(record, seriesScratch) || seriesScratch.empty()) continue;
-    const bool pathOk = haveFolderCheckpoints
-                            ? index.readPath(record, pathScratch, folderCheckpointOffsets.get(), folderCheckpointStride)
-                            : index.readPath(record, pathScratch);
-    if (!pathOk) continue;
-    // Same stale-index guard as rebuildRows() -- see its own comment for why.
-    if (!Storage.exists(pathScratch.c_str())) continue;
-    if (!index.readDisplayText(record, title, author)) continue;
-    uint32_t positionBits = library::CLIX_UNKNOWN_SERIES_POSITION;
-    const bool hasPosition =
-        index.readSeriesPosition(record, positionBits) && positionBits != library::CLIX_UNKNOWN_SERIES_POSITION;
-    RecentBook book;
-    book.path = pathScratch;
-    book.title = title;
-    book.author = author;
-    book.pinned = bookIsPinned(pathScratch);
-    candidates.push_back({seriesScratch, std::move(book), hasPosition ? library::decodeSeriesPosition(positionBits) : 0.0f,
-                          hasPosition});
-  }
-
-  // Sort once by (series, known-position-first, position-or-title); a single
-  // contiguous-run pass below then builds each group in its final book order,
-  // the same stable-sort-then-boundary-detect trick rebuildRows() already uses
-  // for folder sections.
-  std::stable_sort(candidates.begin(), candidates.end(), [](const Candidate& a, const Candidate& b) {
-    if (a.series != b.series) return a.series < b.series;
-    if (a.hasPosition != b.hasPosition) return a.hasPosition > b.hasPosition;
-    if (a.hasPosition) return a.position < b.position;
-    return a.book.title < b.book.title;
-  });
-  for (auto& c : candidates) {
-    if (seriesGroups.empty() || seriesGroups.back().name != c.series) {
-      seriesGroups.push_back(SeriesGroup{c.series, SERIES_NAME_OVERRIDES.displayNameFor(c.series), {}, {}});
+  // User collections always show (unlike series stacking below, never gated
+  // behind SETTINGS.seriesCollections, and never dependent on the library
+  // index -- membership is the persisted path list itself, and
+  // RECENT_BOOKS.getDataFromBook() resolves title/author the same cheap,
+  // cached-only way BookActions.cpp already does for an arbitrary path).
+  // Placed first so they always appear ahead of series stacks in the grid,
+  // matching upstream's own group numbering ([folders][mine][series]).
+  size_t collectionBookBudget = MAX_HOME_BOOKS;
+  for (const auto& c : USER_COLLECTIONS.getCollections()) {
+    SeriesGroup group{c.name, c.name, {}, {}, /*isUserCollection=*/true};
+    for (const auto& path : c.paths) {
+      if (collectionBookBudget == 0) break;
+      if (!Storage.exists(path.c_str())) continue;  // same stale-index guard as every other walk in this file
+      RecentBook book = RECENT_BOOKS.getDataFromBook(path);
+      book.pinned = bookIsPinned(path);
+      group.books.push_back(std::move(book));
+      group.positionLabels.emplace_back();  // no series position for a user collection
+      --collectionBookBudget;
     }
-    seriesGroups.back().positionLabels.push_back(c.hasPosition ? formatSeriesPosition(c.position) : std::string());
-    seriesGroups.back().books.push_back(std::move(c.book));
+    seriesGroups.push_back(std::move(group));
   }
-  seriesGroups.erase(
-      std::remove_if(seriesGroups.begin(), seriesGroups.end(), [](const SeriesGroup& g) { return g.books.size() < 2; }),
-      seriesGroups.end());
-  std::sort(seriesGroups.begin(), seriesGroups.end(),
-           [](const SeriesGroup& a, const SeriesGroup& b) { return a.name < b.name; });
+
+  if (SETTINGS.seriesCollections && ensureIndexReady()) {
+    if (!MemoryBudget::hasHeap(MemoryBudget::snapshot(), HOME_WALK_MIN_FREE_HEAP, HOME_WALK_MIN_MAX_ALLOC_HEAP)) {
+      LOG_ERR("BOOKSHELF", "Skipping Collections walk: heap too tight");
+    } else {
+      struct Candidate {
+        std::string series;
+        RecentBook book;
+        float position = 0.0f;
+        bool hasPosition = false;
+      };
+      std::vector<Candidate> candidates;
+
+      // Same bounded-walk setup rebuildRows()/availableFoldersForNewTab() already
+      // use: without it, readPath()'s 2-arg overload rescans the folder table
+      // from folder 0 on every single call, making this whole loop's path-
+      // resolution cost scale with folderCount per candidate instead of a small,
+      // checkpoint-bounded constant -- real on a library with many folders and
+      // many series books, not just theoretical (found via a full source read of
+      // LibraryIndexFile.cpp, not assumed). Falls back to the unbounded 2-arg
+      // call only if checkpoints can't be built at all (e.g. no folders).
+      auto folderCheckpointOffsets = makeUniqueNoThrow<uint32_t[]>(library::LibraryIndexFile::FOLDER_CHECKPOINT_COUNT);
+      uint16_t folderCheckpointStride = 0;
+      const bool haveFolderCheckpoints =
+          folderCheckpointOffsets && index.buildFolderCheckpoints(folderCheckpointOffsets.get(), folderCheckpointStride);
+
+      const uint16_t total = index.bookCount();
+      std::string title;
+      std::string author;
+      std::string seriesScratch;
+      for (uint16_t row = 0; row < total && candidates.size() < MAX_HOME_BOOKS; ++row) {
+        if ((row & 31) == 31) delay(1);
+        const uint16_t ordinal = index.ordinalForRow(library::SortOrder::SeriesAsc, row);
+        library::ClixRecord record{};
+        if (ordinal == UINT16_MAX || !index.readRecord(ordinal, record)) continue;
+        if (!index.readSeries(record, seriesScratch) || seriesScratch.empty()) continue;
+        const bool pathOk =
+            haveFolderCheckpoints
+                ? index.readPath(record, pathScratch, folderCheckpointOffsets.get(), folderCheckpointStride)
+                : index.readPath(record, pathScratch);
+        if (!pathOk) continue;
+        // Same stale-index guard as rebuildRows() -- see its own comment for why.
+        if (!Storage.exists(pathScratch.c_str())) continue;
+        if (!index.readDisplayText(record, title, author)) continue;
+        uint32_t positionBits = library::CLIX_UNKNOWN_SERIES_POSITION;
+        const bool hasPosition =
+            index.readSeriesPosition(record, positionBits) && positionBits != library::CLIX_UNKNOWN_SERIES_POSITION;
+        RecentBook book;
+        book.path = pathScratch;
+        book.title = title;
+        book.author = author;
+        book.pinned = bookIsPinned(pathScratch);
+        candidates.push_back({seriesScratch, std::move(book),
+                              hasPosition ? library::decodeSeriesPosition(positionBits) : 0.0f, hasPosition});
+      }
+
+      // Sort once by (series, known-position-first, position-or-title); a single
+      // contiguous-run pass below then builds each group in its final book order,
+      // the same stable-sort-then-boundary-detect trick rebuildRows() already uses
+      // for folder sections. Built into its own vector, not straight into
+      // seriesGroups, so the 2+-book threshold and alpha sort just below only
+      // ever touch series stacks -- the user collections already appended above
+      // must never be dropped for being small, nor reordered away from their
+      // creation order.
+      std::stable_sort(candidates.begin(), candidates.end(), [](const Candidate& a, const Candidate& b) {
+        if (a.series != b.series) return a.series < b.series;
+        if (a.hasPosition != b.hasPosition) return a.hasPosition > b.hasPosition;
+        if (a.hasPosition) return a.position < b.position;
+        return a.book.title < b.book.title;
+      });
+      std::vector<SeriesGroup> seriesOnly;
+      for (auto& c : candidates) {
+        if (seriesOnly.empty() || seriesOnly.back().name != c.series) {
+          seriesOnly.push_back(SeriesGroup{c.series, SERIES_NAME_OVERRIDES.displayNameFor(c.series), {}, {}});
+        }
+        seriesOnly.back().positionLabels.push_back(c.hasPosition ? formatSeriesPosition(c.position) : std::string());
+        seriesOnly.back().books.push_back(std::move(c.book));
+      }
+      seriesOnly.erase(
+          std::remove_if(seriesOnly.begin(), seriesOnly.end(), [](const SeriesGroup& g) { return g.books.size() < 2; }),
+          seriesOnly.end());
+      std::sort(seriesOnly.begin(), seriesOnly.end(),
+               [](const SeriesGroup& a, const SeriesGroup& b) { return a.name < b.name; });
+      seriesGroups.insert(seriesGroups.end(), std::make_move_iterator(seriesOnly.begin()),
+                          std::make_move_iterator(seriesOnly.end()));
+    }
+  }
 
   coverCache.invalidate();
   if (!seriesGroups.empty()) coverCache.begin();
@@ -467,6 +504,11 @@ void BookshelfActivity::switchTab(const int index) {
   showSelection = false;
   openSeriesGroup = -1;
   gridPage = 0;
+  // A selection only makes sense against whatever content the user was
+  // looking at when they entered select mode -- switching away from it would
+  // otherwise leave a stale selectedPaths list the new tab's own content has
+  // no visible relationship to.
+  if (selectMode) endSelectMode();
   rebuildCurrentTabContent();
   requestUpdate();
 }
@@ -516,9 +558,27 @@ void BookshelfActivity::showBookActionMenu(const std::string& path, const std::s
   if (BookActions::canSendNearby(path)) {
     items.push_back({FileBrowserAction::SendNearby, StrId::STR_SEND_NEARBY_BOOK});
   }
+  // Available from every caller of this menu (a plain row, a featured card,
+  // or a book inside a Collections/PinnedSeries drill-down) -- any book can
+  // be added to a user collection or put into select mode, matching
+  // upstream's own book-menu shape exactly. Remove from Collection only
+  // applies to the one case where the book is currently shown BECAUSE it's
+  // in a user collection's own drill-down (never the stacks grid itself,
+  // which has no book long-press at all, and never a series drill-down,
+  // which has nothing to remove it from). Captured now, not re-derived
+  // inside the result callback below, in case tab/drill-down state has since
+  // moved on by the time the user actually picks an action.
+  items.push_back({FileBrowserAction::AddToCollection, StrId::STR_ADD_TO_COLLECTION});
+  items.push_back({FileBrowserAction::SelectBooks, StrId::STR_SELECT_BOOKS});
+  std::string drillDownCollectionName;
+  if (openSeriesGroup >= 0 && openSeriesGroup < static_cast<int>(seriesGroups.size()) &&
+      seriesGroups[static_cast<size_t>(openSeriesGroup)].isUserCollection) {
+    drillDownCollectionName = seriesGroups[static_cast<size_t>(openSeriesGroup)].name;
+    items.push_back({FileBrowserAction::RemoveFromCollection, StrId::STR_REMOVE_FROM_COLLECTION});
+  }
   startActivityForResult(
       makeUniqueNoThrow<FileBrowserActionActivity>(renderer, mappedInput, title, std::move(items)),
-      [this, path, title](const ActivityResult& result) {
+      [this, path, title, drillDownCollectionName](const ActivityResult& result) {
         RenderLock lock;
         if (result.isCancelled) {
           requestUpdate();
@@ -742,6 +802,22 @@ void BookshelfActivity::showBookActionMenu(const std::string& path, const std::s
                   reloadAfterBookAction();
                 });
             return;
+          case FileBrowserAction::AddToCollection:
+            showAddToCollectionPicker({path});
+            return;
+          case FileBrowserAction::SelectBooks:
+            startSelectMode(path);
+            return;
+          case FileBrowserAction::RemoveFromCollection:
+            // drillDownCollectionName was only ever set (and this item only
+            // ever offered) when the menu was opened from inside that exact
+            // collection's own drill-down -- see showBookActionMenu()'s own
+            // comment for why it's captured up front rather than re-derived.
+            if (!drillDownCollectionName.empty()) {
+              USER_COLLECTIONS.removeBook(drillDownCollectionName, path);
+            }
+            reloadAfterBookAction();
+            return;
           case FileBrowserAction::ToggleBookStatsTracking:
           case FileBrowserAction::ReadingStats:
           case FileBrowserAction::DeleteCache:
@@ -878,6 +954,15 @@ void BookshelfActivity::onRowEvent(const fui::ActionEvent& event, void* user) {
   self->showSelection = false;
   RecentBook book;
   if (!self->readRow(event.value, book)) return;
+  // Select mode overrides both tap and long-press into the same toggle,
+  // matching upstream's own `selecting` branch in its row/grid tap handler
+  // (it fires regardless of hold) -- long-press never opens the book-action
+  // menu while selecting.
+  if (self->selectMode) {
+    self->toggleSelected(book.path);
+    self->requestUpdate();
+    return;
+  }
   if (event.longPress) {
     const bool isRecent = self->tabs[static_cast<size_t>(self->currentTabIndex)].source == HomeTabsStore::Source::Recent;
     self->showBookActionMenu(book.path, book.title, isRecent);
@@ -888,8 +973,13 @@ void BookshelfActivity::onRowEvent(const fui::ActionEvent& event, void* user) {
 
 void BookshelfActivity::onFeaturedEvent(const fui::ActionEvent& event, void* user) {
   auto* self = static_cast<BookshelfActivity*>(user);
+  if (event.value < 0 || event.value >= static_cast<int>(self->featured.size())) return;
+  if (self->selectMode) {
+    self->toggleSelected(self->featured[static_cast<size_t>(event.value)].path);
+    self->requestUpdate();
+    return;
+  }
   if (event.longPress) {
-    if (event.value < 0 || event.value >= static_cast<int>(self->featured.size())) return;
     const auto& book = self->featured[static_cast<size_t>(event.value)];
     const bool isRecent = self->tabs[static_cast<size_t>(self->currentTabIndex)].source == HomeTabsStore::Source::Recent;
     self->showBookActionMenu(book.path, book.title, isRecent);
@@ -900,10 +990,33 @@ void BookshelfActivity::onFeaturedEvent(const fui::ActionEvent& event, void* use
 
 void BookshelfActivity::onGridEvent(const fui::ActionEvent& event, void* user) {
   auto* self = static_cast<BookshelfActivity*>(user);
+  // Select mode never applies to the stacks grid itself (openSeriesGroup<0):
+  // its items are groups, not books, matching upstream's own exclusion of
+  // `view == Collections` from the `selecting` branch -- select mode can
+  // only ever be entered via a book's own long-press menu, which is never
+  // reachable for a stack tile, so this is a defensive check, not a live path.
+  if (self->selectMode && self->openSeriesGroup >= 0 &&
+      self->openSeriesGroup < static_cast<int>(self->seriesGroups.size())) {
+    const auto& group = self->seriesGroups[static_cast<size_t>(self->openSeriesGroup)];
+    if (event.value < 0 || event.value >= static_cast<int>(group.books.size())) return;
+    self->toggleSelected(group.books[static_cast<size_t>(event.value)].path);
+    self->requestUpdate();
+    return;
+  }
   if (event.longPress) {
     self->handleGridLongPress(event.value);
   } else {
     self->handleGridTap(event.value);
+  }
+}
+
+void BookshelfActivity::onSelectBarEvent(const fui::ActionEvent& event, void* user) {
+  auto* self = static_cast<BookshelfActivity*>(user);
+  if (event.value == SELECT_BAR_CANCEL) {
+    self->endSelectMode();
+    self->requestUpdate();
+  } else if (event.value == SELECT_BAR_ADD && !self->selectedPaths.empty()) {
+    self->showAddToCollectionPicker(self->selectedPaths);
   }
 }
 
@@ -947,6 +1060,25 @@ void BookshelfActivity::showStackMenu(const int groupIndex) {
   const auto& group = seriesGroups[static_cast<size_t>(groupIndex)];
   const std::string key = group.name;
   const std::string title = group.displayName;
+
+  if (group.isUserCollection) {
+    // Rename / Delete only -- no Reset (a user collection's name IS its
+    // identity, there is no separate "original" to reset to) and no Pin (a
+    // deliberately bounded v1 choice, not built this phase).
+    const std::vector<std::string> options = {std::string(tr(STR_RENAME)), std::string(tr(STR_DELETE_COLLECTION))};
+    optionsPopup.show(title.c_str(), options, 0, [this, key](const int selected) {
+      if (selected == 0) {
+        promptRenameCollection(key);
+      } else if (selected == 1) {
+        confirmDeleteCollection(key);
+      } else {
+        requestUpdate();
+      }
+    });
+    requestUpdate();
+    return;
+  }
+
   std::vector<std::string> options = {std::string(tr(STR_RENAME))};
   if (SERIES_NAME_OVERRIDES.hasOverride(key)) options.emplace_back(tr(STR_RESET_SERIES_NAME));
   const bool alreadyPinned = std::any_of(tabs.begin(), tabs.end(), [&key](const HomeTabsStore::TabDef& t) {
@@ -1032,6 +1164,153 @@ void BookshelfActivity::applySeriesNameOverride(const std::string& key) {
   }
 }
 
+void BookshelfActivity::promptRenameCollection(const std::string& name) {
+  auto keyboard = makeUniqueNoThrow<KeyboardEntryActivity>(renderer, mappedInput, tr(STR_COLLECTION_NAME), name,
+                                                           SERIES_NAME_MAX_LENGTH, InputType::Text, /*minLength=*/0);
+  if (!keyboard) {
+    LOG_ERR("BOOKSHELF", "Cannot allocate collection rename keyboard");
+    requestUpdate();
+    return;
+  }
+  startActivityForResult(std::move(keyboard), [this, name](const ActivityResult& result) {
+    RenderLock lock;
+    if (result.isCancelled) {
+      requestUpdate();
+      return;
+    }
+    const auto* input = std::get_if<KeyboardResult>(&result.data);
+    if (!input) {
+      LOG_ERR("BOOKSHELF", "Collection rename returned an unexpected result");
+      requestUpdate();
+      return;
+    }
+    // Unlike a series/tab rename, an empty name is never "reset to default"
+    // -- a collection's name IS its identity, with no separate underlying
+    // key to fall back to -- matching upstream's own identical refusal to
+    // act on an empty CollectionName submission.
+    if (input->text.empty() || input->text == name) {
+      requestUpdate();
+      return;
+    }
+    if (!USER_COLLECTIONS.renameCollection(name, input->text)) {
+      // A no-op return here means only a name collision with another
+      // collection (renameCollection() already checked name/input->text
+      // aren't equal above) -- matches showAddTabPicker()'s/pinSeriesAsTab()'s
+      // own toast-then-bare-return convention: the toast's own
+      // displayBuffer() is the final paint, cleared by the next interaction.
+      RenderLock toastLock(*this);
+      BookActions::drawToast(renderer, tr(STR_COLLECTION_NAME_TAKEN));
+      return;
+    }
+    rebuildCurrentTabContent();
+    requestUpdate();
+  });
+}
+
+void BookshelfActivity::confirmDeleteCollection(const std::string& name) {
+  startActivityForResult(
+      makeUniqueNoThrow<ConfirmationActivity>(renderer, mappedInput, std::string(tr(STR_DELETE_COLLECTION_CONFIRM)),
+                                              name),
+      [this, name](const ActivityResult& result) {
+        RenderLock lock;
+        if (!result.isCancelled) {
+          USER_COLLECTIONS.deleteCollection(name);
+          rebuildCurrentTabContent();
+        }
+        requestUpdate();
+      });
+  requestUpdate();
+}
+
+void BookshelfActivity::showAddToCollectionPicker(std::vector<std::string> targetPaths) {
+  if (targetPaths.empty()) return;
+  const bool bulk = targetPaths.size() > 1;
+  std::vector<std::string> names;
+  for (const auto& c : USER_COLLECTIONS.getCollections()) {
+    // Matching upstream: a single target path skips a collection it's
+    // already in (nothing to add); bulk mode always lists every collection,
+    // since which selected books already belong to it varies per book.
+    if (!bulk && std::find(c.paths.begin(), c.paths.end(), targetPaths.front()) != c.paths.end()) continue;
+    names.push_back(c.name);
+  }
+  std::vector<std::string> options = {std::string(tr(STR_NEW_COLLECTION))};
+  options.insert(options.end(), names.begin(), names.end());
+  optionsPopup.show(tr(STR_ADD_TO_COLLECTION), options, -1, [this, targetPaths, names](const int selected) {
+    if (selected == 0) {
+      promptNewCollectionName(targetPaths);
+      return;
+    }
+    const size_t nameIndex = selected > 0 ? static_cast<size_t>(selected - 1) : names.size();
+    if (nameIndex >= names.size()) {
+      requestUpdate();
+      return;
+    }
+    const std::string& collectionName = names[nameIndex];
+    for (const auto& path : targetPaths) USER_COLLECTIONS.addBook(collectionName, path);
+    if (selectMode) endSelectMode();
+    if (tabs[static_cast<size_t>(currentTabIndex)].source == HomeTabsStore::Source::Collections) {
+      rebuildCurrentTabContent();
+    }
+    requestUpdate();
+  });
+  requestUpdate();
+}
+
+void BookshelfActivity::promptNewCollectionName(std::vector<std::string> targetPaths) {
+  auto keyboard = makeUniqueNoThrow<KeyboardEntryActivity>(renderer, mappedInput, tr(STR_COLLECTION_NAME), "",
+                                                           SERIES_NAME_MAX_LENGTH, InputType::Text, /*minLength=*/0);
+  if (!keyboard) {
+    LOG_ERR("BOOKSHELF", "Cannot allocate new-collection keyboard");
+    requestUpdate();
+    return;
+  }
+  startActivityForResult(std::move(keyboard), [this, targetPaths](const ActivityResult& result) {
+    RenderLock lock;
+    if (result.isCancelled) {
+      requestUpdate();
+      return;
+    }
+    const auto* input = std::get_if<KeyboardResult>(&result.data);
+    if (!input || input->text.empty()) {
+      // Matching upstream: an empty submission creates nothing and adds
+      // nothing -- the picker simply closed with no effect, same as Cancel.
+      requestUpdate();
+      return;
+    }
+    const std::string name = USER_COLLECTIONS.getOrCreateCollection(input->text);
+    for (const auto& path : targetPaths) USER_COLLECTIONS.addBook(name, path);
+    if (selectMode) endSelectMode();
+    if (tabs[static_cast<size_t>(currentTabIndex)].source == HomeTabsStore::Source::Collections) {
+      rebuildCurrentTabContent();
+    }
+    requestUpdate();
+  });
+}
+
+void BookshelfActivity::startSelectMode(const std::string& initialPath) {
+  selectMode = true;
+  selectedPaths = {initialPath};
+  requestUpdate();
+}
+
+void BookshelfActivity::endSelectMode() {
+  selectMode = false;
+  selectedPaths.clear();
+}
+
+void BookshelfActivity::toggleSelected(const std::string& path) {
+  const auto it = std::find(selectedPaths.begin(), selectedPaths.end(), path);
+  if (it == selectedPaths.end()) {
+    selectedPaths.push_back(path);
+  } else {
+    selectedPaths.erase(it);
+  }
+}
+
+bool BookshelfActivity::isSelected(const std::string& path) const {
+  return std::find(selectedPaths.begin(), selectedPaths.end(), path) != selectedPaths.end();
+}
+
 void BookshelfActivity::handleGridSwipe(const MappedInputManager::SwipeDir dir) {
   const int count = gridItemCount();
   if (gridCellsPerPage <= 0 || count <= gridCellsPerPage) return;  // everything already fits one page
@@ -1088,6 +1367,14 @@ bool BookshelfActivity::gridCoverPainter(fui::DrawTarget&, const fui::Rect rect,
         recent ? UITheme::getCoverThumbPath(recent->coverBmpPath, rect.width, rect.height, false) : std::string();
     self->coverCache.paint(rect, slot, thumbPath);
     self->drawSeriesPositionBadge(rect, group.positionLabels[index]);
+    // A thick double border, not a new badge/icon -- simplest way to mark a
+    // selected cover with no font/asset-coverage question to verify, drawn
+    // just outside the cover so it never collides with the position badge
+    // (top-left) or, on a plain Collections tab, nothing else at all.
+    if (self->selectMode && self->isSelected(book.path)) {
+      self->renderer.drawRect(rect.x - 3, rect.y - 3, rect.width + 6, rect.height + 6, true);
+      self->renderer.drawRect(rect.x - 2, rect.y - 2, rect.width + 4, rect.height + 4, true);
+    }
     return true;
   }
   if (index >= self->seriesGroups.size()) return false;
@@ -1108,10 +1395,16 @@ void BookshelfActivity::provideRow(void* user, const uint16_t row, fui::ListItem
   self->rowScratch = self->spineBooks[row];
   item.label = self->rowScratch.book.title.c_str();
   if (!self->rowScratch.book.author.empty()) item.subtitle = self->rowScratch.book.author.c_str();
-  item.icon = listIconFor(
-      BookActions::isBookCompletedForList(self->rowScratch.book.path) ? UIIcon::BookCheck
-                                                                        : UITheme::getFileIcon(self->rowScratch.book.path),
-      28);
+  // Select mode swaps every row's usual completed/file-type icon for a plain
+  // checkmark on whichever rows are currently selected -- the same bitmap
+  // UIIcon::Check already used elsewhere (e.g. listIconForBookStatus), not a
+  // new asset, so there's no new font/glyph-coverage risk to verify.
+  item.icon = self->selectMode && self->isSelected(self->rowScratch.book.path)
+                  ? listIconFor(UIIcon::Check, 28)
+                  : listIconFor(BookActions::isBookCompletedForList(self->rowScratch.book.path) ? UIIcon::BookCheck
+                                                                                                 : UITheme::getFileIcon(
+                                                                                                       self->rowScratch.book.path),
+                                28);
   item.actionValue = static_cast<int16_t>(row);
   // Home tab only: an inline folder-name heading before each new folder's first
   // row, matching upstream's grouped-shelf pill labels -- Recent has no folder
@@ -1204,7 +1497,14 @@ bool BookshelfActivity::paintFeaturedCover(fui::DrawTarget&, const fui::Rect rec
   if (featuredDrawIndex >= featured.size()) return false;
   const auto& book = featured[featuredDrawIndex];
   const std::string thumbPath = UITheme::getCoverThumbPath(book.coverBmpPath, rect.width, rect.height, false);
-  return coverCache.paint(rect, featuredDrawIndex, thumbPath);
+  const bool painted = coverCache.paint(rect, featuredDrawIndex, thumbPath);
+  // Same selection-outline convention as gridCoverPainter() -- see its own
+  // comment for why a border, not a new badge/icon.
+  if (selectMode && isSelected(book.path)) {
+    renderer.drawRect(rect.x - 3, rect.y - 3, rect.width + 6, rect.height + 6, true);
+    renderer.drawRect(rect.x - 2, rect.y - 2, rect.width + 4, rect.height + 4, true);
+  }
+  return painted;
 }
 
 void BookshelfActivity::drawPreviewCard(UiApp::ScreenType& screen, fui::Rect rect) {
@@ -1268,6 +1568,51 @@ void BookshelfActivity::drawSeriesPositionBadge(const fui::Rect cover, const std
   uiTarget.text(fui::Rect{static_cast<int16_t>(bx), static_cast<int16_t>(by + 2), static_cast<int16_t>(tw),
                          static_cast<int16_t>(lh)},
                label.c_str(), badge);
+}
+
+void BookshelfActivity::drawSelectBar(UiApp::ScreenType& screen, const fui::Rect rect) {
+  const auto& theme = screen.theme();
+  constexpr int16_t BAR_HEIGHT = 36;
+  constexpr int16_t BUTTON_WIDTH = 130;
+  constexpr int16_t PAD = 16;
+  const int16_t barY = static_cast<int16_t>(rect.y + (rect.height - BAR_HEIGHT) / 2);
+  const fui::Rect cancelRect{static_cast<int16_t>(rect.x + PAD), barY, BUTTON_WIDTH, BAR_HEIGHT};
+  const fui::Rect addRect{static_cast<int16_t>(rect.right() - PAD - BUTTON_WIDTH), barY, BUTTON_WIDTH, BAR_HEIGHT};
+
+  auto buttonText = theme.smallText;
+  buttonText.align = fui::TextAlign::Center;
+  buttonText.maxLines = 1;
+
+  renderer.drawRoundedRect(cancelRect.x, cancelRect.y, cancelRect.width, cancelRect.height, 1, BAR_HEIGHT / 2, true);
+  screen.target().text(cancelRect, tr(STR_CANCEL), buttonText);
+  screen.frame().hit(cancelRect, ACTION_SELECT_BAR, SELECT_BAR_CANCEL);
+
+  // Matching upstream's own drawSelectBar(): filled and tappable once
+  // something is selected, outline-only (no hit registered at all) when the
+  // user has toggled their own starting selection back off to zero.
+  // The bar's own button stays short ("Add") -- "Add to Collection" (used
+  // on the book-menu item that opens this flow) doesn't fit this button's
+  // width on one line at theme.smallText, and "N selected" alongside Cancel
+  // already gives the short label enough context.
+  if (!selectedPaths.empty()) {
+    renderer.fillRoundedRect(addRect.x, addRect.y, addRect.width, addRect.height, BAR_HEIGHT / 2, Color::Black);
+    auto addText = buttonText;
+    addText.inverted = true;  // white ink on the black fill just drawn
+    screen.target().text(addRect, tr(STR_ADD), addText);
+    screen.frame().hit(addRect, ACTION_SELECT_BAR, SELECT_BAR_ADD);
+  } else {
+    renderer.drawRoundedRect(addRect.x, addRect.y, addRect.width, addRect.height, 1, BAR_HEIGHT / 2, true);
+    screen.target().text(addRect, tr(STR_ADD), buttonText);
+  }
+
+  char label[32];
+  snprintf(label, sizeof(label), tr(STR_N_SELECTED), static_cast<int>(selectedPaths.size()));
+  auto countText = theme.smallText;
+  countText.align = fui::TextAlign::Center;
+  countText.maxLines = 1;
+  const fui::Rect countRect{cancelRect.right(), rect.y, static_cast<int16_t>(addRect.x - cancelRect.right()),
+                            rect.height};
+  screen.target().text(countRect, label, countText);
 }
 
 void BookshelfActivity::drawCollections(UiApp::ScreenType& screen) {
@@ -1383,9 +1728,18 @@ void BookshelfActivity::buildScreen(UiApp::ScreenType& screen) {
   const auto tabRect = screen.takeTop(TAB_BAR_HEIGHT, theme.spaceSm);
   drawTabs(screen, tabRect);
 
+  // Reserved here, before either branch below, so both the Collections/
+  // PinnedSeries drill-down grid and the plain spine list shrink to make
+  // room for it -- select mode applies to both (see BookshelfActivity.h's
+  // own doc comment for where it does and doesn't apply). Drawn once, right
+  // before whichever of this function's 3 exit points is actually reached.
+  fui::Rect selectBarRect{};
+  if (selectMode) selectBarRect = screen.takeBottom(SELECT_BAR_HEIGHT, theme.spaceSm);
+
   const auto activeSource = tabs[static_cast<size_t>(currentTabIndex)].source;
   if (activeSource == HomeTabsStore::Source::Collections || activeSource == HomeTabsStore::Source::PinnedSeries) {
     drawCollections(screen);
+    if (selectMode) drawSelectBar(screen, selectBarRect);
     GUI.drawHeader(renderer, UITheme::getHeaderRect(renderer, UITheme::getInstance().getMetrics().homeTopPadding),
                    nullptr);
     return;
@@ -1396,6 +1750,7 @@ void BookshelfActivity::buildScreen(UiApp::ScreenType& screen) {
                                : activeSource == HomeTabsStore::Source::Folder ? tr(STR_FOLDER_EMPTY)
                                                                                : tr(STR_LIBRARY_EMPTY);
     screen.centeredText(emptyMessage, theme.bodyText);
+    if (selectMode) drawSelectBar(screen, selectBarRect);
     GUI.drawHeader(renderer, UITheme::getHeaderRect(renderer, UITheme::getInstance().getMetrics().homeTopPadding),
                    nullptr);
     return;
@@ -1431,6 +1786,7 @@ void BookshelfActivity::buildScreen(UiApp::ScreenType& screen) {
     FilenameUiFontScope fonts(uiTarget, renderer);
     screen.list(props);
   }
+  if (selectMode) drawSelectBar(screen, selectBarRect);
   GUI.drawHeader(renderer, UITheme::getHeaderRect(renderer, UITheme::getInstance().getMetrics().homeTopPadding),
                  nullptr);
 }

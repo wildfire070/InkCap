@@ -474,6 +474,11 @@ void BmpViewerActivity::showContextMenu() {
                              case FileBrowserAction::ArchiveBook:
                              case FileBrowserAction::RestoreBook:
                              case FileBrowserAction::Rename:
+                             case FileBrowserAction::AddToCollection:
+                             case FileBrowserAction::RemoveFromCollection:
+                             case FileBrowserAction::SelectBooks:
+                               // Bookshelf-only actions (BookshelfActivity::showBookActionMenu()) --
+                               // this menu never offers them, so they can't reach here.
                                return;
                            }
 #pragma GCC diagnostic pop

@@ -11,6 +11,7 @@
 #include "HomeTabsStore.h"
 #include "RecentBooksStore.h"
 #include "SeriesNameOverrideStore.h"
+#include "UserCollectionsStore.h"
 #include "activities/Activity.h"
 #include "components/HomeCoverCache.h"
 #include "components/OptionLabels.h"
@@ -65,9 +66,26 @@
 // permanently showing just that one series, with no stacks grid underneath
 // it to back out to.
 //
+// User Collections (this phase): arbitrary, user-named book groupings
+// (UserCollectionsStore), independent of series/folder -- shown as their own
+// stacks in the SAME Collections grid as series stacks (isUserCollection on
+// SeriesGroup distinguishes the two; always shown, even empty, unlike a
+// series stack's 2+-book threshold), reusing the existing stacks-grid/drill-
+// down machinery unchanged. A collection's own long-press stack menu is
+// Rename / Delete (no Reset, no Pin-as-a-tab -- bounded v1, matching
+// upstream's real menu shape for GroupKind::Mine, minus the pin this phase
+// deliberately doesn't add). Every book's long-press menu gains Add to
+// Collection (a picker: existing collections the book isn't already in, plus
+// New Collection) and Select Books (tap-to-toggle bulk-select, then Add to
+// Collection for every selected book at once); a book long-pressed while
+// drilled into a collection also gets Remove from Collection. Select mode
+// works everywhere an individual book is shown -- Home/Recent/Folder spine
+// rows, featured cards, and inside a Collections/PinnedSeries drill-down --
+// matching upstream's own `selecting` gate exactly, just not on the stacks
+// grid itself (its items are groups, not books).
+//
 // Still later phases (see the project's own CLAUDE.md for the full phase
-// breakdown), not built here: user Collections, the A-Z jump index, and the
-// reading calendar.
+// breakdown), not built here: the A-Z jump index and the reading calendar.
 class BookshelfActivity final : public Activity {
  public:
   BookshelfActivity(GfxRenderer& renderer, MappedInputManager& mappedInput);
@@ -92,18 +110,26 @@ class BookshelfActivity final : public Activity {
     std::string folder;  // Home tab only: top-level folder name, for section headings
   };
 
-  // Every series with 2+ books, from the book's own series metadata (not
-  // folder membership) -- shown on the Collections tab as a stack, matching
-  // girlwithakeyboard/crosspoint-bookshelf's Series-as-Collections feature.
+  // One stack on the Collections tab: either every series with 2+ books,
+  // from the book's own series metadata (not folder membership), matching
+  // girlwithakeyboard/crosspoint-bookshelf's Series-as-Collections feature,
+  // or a user-named UserCollectionsStore grouping (isUserCollection), always
+  // shown regardless of book count. name/displayName hold a series' real
+  // metadata string and its optional
+  // SeriesNameOverrideStore override when isUserCollection is false; when
+  // it's true, both hold the same string -- a user collection's own `name`
+  // IS its display name and its UserCollectionsStore lookup key, with no
+  // separate override layer (there is no "original" name to reset to).
   struct SeriesGroup {
-    std::string name;         // the real series metadata string -- grouping/sort key, SeriesNameOverrideStore lookup key
-    std::string displayName;  // name, or a user-chosen override from SeriesNameOverrideStore -- what's actually shown
-    std::vector<RecentBook> books;            // series order; unknown-position books trail, title order
-    std::vector<std::string> positionLabels;  // "1" / "3.5" / "" (unknown), aligned with books
+    std::string name;
+    std::string displayName;
+    std::vector<RecentBook> books;            // series/collection order; unknown-position books trail, title order
+    std::vector<std::string> positionLabels;  // "1" / "3.5" / "" (unknown or a user collection), aligned with books
+    bool isUserCollection = false;
   };
 
-  // 2nd template arg is MaxHandlers: Tab/Row/Featured/Grid, one each.
-  using UiApp = freeink::ui::FreeInkApp<28, 4>;
+  // 2nd template arg is MaxHandlers: Tab/Row/Featured/Grid/SelectBar, one each.
+  using UiApp = freeink::ui::FreeInkApp<28, 5>;
 
   static void listScreen(UiApp::ScreenType& screen, void* user);
   static void onTabEvent(const freeink::ui::ActionEvent& event, void* user);
@@ -111,6 +137,7 @@ class BookshelfActivity final : public Activity {
   static void onFeaturedEvent(const freeink::ui::ActionEvent& event, void* user);
   static void onHeaderEvent(const freeink::ui::ActionEvent& event, void* user);
   static void onGridEvent(const freeink::ui::ActionEvent& event, void* user);
+  static void onSelectBarEvent(const freeink::ui::ActionEvent& event, void* user);
   static void provideRow(void* user, uint16_t row, freeink::ui::ListItem& item);
   static freeink::ui::CoverGridItem provideGridItem(uint16_t index, void* user);
   static bool gridCoverPainter(freeink::ui::DrawTarget& target, freeink::ui::Rect rect,
@@ -124,6 +151,10 @@ class BookshelfActivity final : public Activity {
   void drawCollections(UiApp::ScreenType& screen);
   void drawStackVisual(freeink::ui::Rect cover, const SeriesGroup& group, size_t slot);
   void drawSeriesPositionBadge(freeink::ui::Rect cover, const std::string& label);
+  // Replaces the tab-bar's own page/pager area while select mode is active:
+  // Cancel, "N selected", and Add to Collection (filled, tappable only once
+  // something is selected) -- matching upstream's drawSelectBar() exactly.
+  void drawSelectBar(UiApp::ScreenType& screen, freeink::ui::Rect rect);
 
   bool ensureIndexReady();
   void rebuildRows();
@@ -151,6 +182,22 @@ class BookshelfActivity final : public Activity {
   void openFileBrowser();
   void showNavMenu();
 
+  // User Collections: rename/delete a collection (stack long-press, the
+  // isUserCollection branch of showStackMenu()); add one or more books to a
+  // collection, and the picker that offers it, with a leading New Collection
+  // entry that prompts for a name; select mode (tap-to-toggle several books,
+  // then Add to Collection for all of them at once, matching upstream's
+  // pickBook==-2 "every selected book" convention -- here, a non-empty
+  // `targetPaths` passed to the picker stands in for that).
+  void promptRenameCollection(const std::string& name);
+  void confirmDeleteCollection(const std::string& name);
+  void showAddToCollectionPicker(std::vector<std::string> targetPaths);
+  void promptNewCollectionName(std::vector<std::string> targetPaths);
+  void startSelectMode(const std::string& initialPath);
+  void endSelectMode();
+  void toggleSelected(const std::string& path);
+  bool isSelected(const std::string& path) const;
+
   // Tab bar editing: rename/move/delete an existing tab, add a new one.
   std::string tabLabel(const HomeTabsStore::TabDef& t) const;
   void persistTabs();
@@ -167,9 +214,10 @@ class BookshelfActivity final : public Activity {
   freeink::ui::ListNav listNav;
   HomeCoverCache coverCache;
   // Reused for every modal this activity shows (never two at once): a
-  // Collections stack's Rename/Reset/Pin-as-a-tab menu, a tab's own
-  // Rename/Move/Delete editor, the add-folder-tab picker, and the trailing
-  // "Menu" tab's Browse Files/Settings dropdown.
+  // Collections stack's Rename/Reset/Pin-as-a-tab (or Rename/Delete, for a
+  // user collection) menu, a tab's own Rename/Move/Delete editor, the
+  // add-folder-tab picker, the trailing "Menu" tab's Browse Files/Settings
+  // dropdown, and the Add to Collection picker.
   OptionPopup optionsPopup;
 
   library::LibraryIndexFile index{true};
@@ -195,8 +243,17 @@ class BookshelfActivity final : public Activity {
   int selection = 0;
   int topIndex = 0;
 
-  std::vector<SeriesGroup> seriesGroups;  // Collections tab: every qualifying series, name order
+  std::vector<SeriesGroup> seriesGroups;  // Collections tab: every user collection, then every qualifying series
   int openSeriesGroup = -1;  // -1 = Collections grid of stacks; >=0 = drilled into that group's books
+
+  // Select mode: tap a row/featured card/grid book to toggle it instead of
+  // opening/previewing it. Keyed by path, not index, since paths stay stable
+  // across a rebuild the way an index into spineBooks/a group's own books
+  // vector wouldn't. Entered only via a book's own long-press menu
+  // (Select Books); exited on Cancel, on committing Add to Collection for
+  // every selected path, or on switching tabs.
+  bool selectMode = false;
+  std::vector<std::string> selectedPaths;
   // CoverGridProps::topIndex and the badge TextStyle, read by the static cover
   // painter -- it has no other way to reach the current draw call's state.
   uint16_t gridTopIndex = 0;

@@ -18,6 +18,7 @@
 #include "CrossPointState.h"
 #include "FavouriteBooksStore.h"
 #include "RecentBooksStore.h"
+#include "UserCollectionsStore.h"
 #include "sync/BookSyncFile.h"
 #include "sync/ProgressBookIterator.h"
 #include "sync/SyncPending.h"
@@ -305,8 +306,10 @@ RenameMigrationResult migrateRenamedBookState(const std::string& oldPath, const 
     // Not gated on recentMoved -- a favourite flag is independent of recents
     // membership, and a no-op (oldPath/here newPath was never favourited) is
     // the common case, not an error, so nothing here needs its own rollback
-    // bookkeeping the way RECENT_BOOKS does.
+    // bookkeeping the way RECENT_BOOKS does. Collection membership is the
+    // same kind of independent, no-op-tolerant flag.
     FAVOURITE_BOOKS.updatePath(newPath, oldPath);
+    USER_COLLECTIONS.updatePath(newPath, oldPath);
     return rolledBack;
   };
 
@@ -336,6 +339,7 @@ RenameMigrationResult migrateRenamedBookState(const std::string& oldPath, const 
       LOG_ERR("BookMove", "Failed to recover recent book at new path %s", newPath.c_str());
     }
     FAVOURITE_BOOKS.updatePath(oldPath, newPath);
+    USER_COLLECTIONS.updatePath(oldPath, newPath);
     if (shouldMoveOpenPath) {
       APP_STATE.openEpubPath = newPath;
       if (!APP_STATE.saveToFile()) {
@@ -406,6 +410,7 @@ RenameMigrationResult migrateRenamedBookState(const std::string& oldPath, const 
   }
   recentMoved = true;
   FAVOURITE_BOOKS.updatePath(oldPath, newPath);
+  USER_COLLECTIONS.updatePath(oldPath, newPath);
 
   if (shouldMoveOpenPath) {
     APP_STATE.openEpubPath = newPath;
@@ -469,8 +474,10 @@ bool migrateMovedEpubState(const std::string& oldPath, const std::string& newPat
     RECENT_BOOKS.removeByPath(newPath);
   }
   // Independent of keepInRecents -- a favourite flag has nothing to do with
-  // recents membership, so it always follows the book, archived or not.
+  // recents membership, so it always follows the book, archived or not. Same
+  // reasoning for collection membership.
   FAVOURITE_BOOKS.updatePath(oldPath, newPath);
+  USER_COLLECTIONS.updatePath(oldPath, newPath);
 
   if (APP_STATE.openEpubPath == oldPath) {
     APP_STATE.openEpubPath = newPath;

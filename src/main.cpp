@@ -258,9 +258,11 @@ EpdFontFamily lexenddeca14FontFamily(&lexenddeca14RegularFont, &lexenddeca14Bold
                                      nullptr);
 EpdFont lexenddeca16RegularFont(&lexenddeca_16_regular);
 EpdFont lexenddeca16BoldFont(&lexenddeca_16_bold);
-EpdFont lexenddeca16ItalicFont(&lexenddeca_16_italic);
-EpdFontFamily lexenddeca16FontFamily(&lexenddeca16RegularFont, &lexenddeca16BoldFont, &lexenddeca16ItalicFont,
-                                     nullptr);
+// No italic or bolditalic variant on non-scalable-font hardware (flash
+// budget, dropped to fit the Bookshelf User Collections feature -- see
+// CLAUDE.md); getFont() falls back italic->regular. Bitter's own 10pt
+// italic is untouched, so switching the reading font keeps real italics.
+EpdFontFamily lexenddeca16FontFamily(&lexenddeca16RegularFont, &lexenddeca16BoldFont, nullptr, nullptr);
 EpdFont bitter10RegularFont(&bitter_10_regular);
 EpdFont bitter10BoldFont(&bitter_10_bold);
 EpdFont bitter10ItalicFont(&bitter_10_italic);

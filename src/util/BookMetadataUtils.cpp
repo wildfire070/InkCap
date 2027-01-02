@@ -11,6 +11,7 @@
 #include "../BookmarkStore.h"
 #include "../ClippingStore.h"
 #include "../FavouriteBooksStore.h"
+#include "../UserCollectionsStore.h"
 
 namespace BookMetadataUtils {
 namespace {
@@ -42,8 +43,10 @@ void clearFileMetadata(const std::string& fullPath) {
   // Not path-tracked on rename/move the way RECENT_BOOKS/the AO3 queues are (those
   // sweeps are scattered across several rename call sites -- a known, accepted gap,
   // not wired here); this delete-time removal at least stops a ghost favourite
-  // entry pointing at a gone file from lingering forever.
+  // entry pointing at a gone file from lingering forever. Same reasoning for
+  // a deleted book's Collection membership.
   FAVOURITE_BOOKS.setFavourite(fullPath, false);
+  USER_COLLECTIONS.removePathEverywhere(fullPath);
   if (FsHelpers::hasEpubExtension(fullPath)) {
     // Tombstone any live AO3 index record before the cache dir (which holds
     // its sidecar) is wiped below -- otherwise a fic deleted from here
