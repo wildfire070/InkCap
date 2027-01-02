@@ -939,6 +939,17 @@ void BookshelfActivity::onTabEvent(const fui::ActionEvent& event, void* user) {
     // never reaches this -- rebuildSingleSeriesGroup() always leaves
     // openSeriesGroup at 0 (or -1 on failure, with nothing to back out of
     // either way), since it has no stacks grid to back out to.
+    //
+    // This is the one other place besides switchTab() that changes what
+    // content is on screen -- without the same endSelectMode() call,
+    // onGridEvent()'s select-mode intercept (gated on openSeriesGroup>=0)
+    // would stop firing the moment openSeriesGroup goes to -1 below, leaving
+    // the select bar visibly drawn and "N selected" still nonzero while
+    // every tap on a stack tile quietly reverted to its ordinary drill-
+    // in/long-press behavior instead of toggling anything (found by auditing
+    // every other place openSeriesGroup is reset to -1, not by reproducing
+    // it live).
+    if (self->selectMode) self->endSelectMode();
     self->openSeriesGroup = -1;
     self->gridPage = 0;
     self->requestUpdate();
