@@ -252,10 +252,13 @@ EpdFont lexenddeca12BoldFont(&lexenddeca_12_bold);
 EpdFontFamily lexenddeca12FontFamily(&lexenddeca12RegularFont, &lexenddeca12BoldFont, nullptr, nullptr);
 EpdFont lexenddeca14RegularFont(&lexenddeca_14_regular);
 EpdFont lexenddeca14BoldFont(&lexenddeca_14_bold);
-EpdFont lexenddeca14ItalicFont(&lexenddeca_14_italic);
-// No bolditalic variant on non-scalable-font hardware (flash budget); getFont() falls back to bold.
-EpdFontFamily lexenddeca14FontFamily(&lexenddeca14RegularFont, &lexenddeca14BoldFont, &lexenddeca14ItalicFont,
-                                     nullptr);
+// No italic or bolditalic variant on non-scalable-font hardware (flash
+// budget, dropped to fit the Bookshelf A-Z jump index -- see CLAUDE.md);
+// getFont() falls back italic->regular, bolditalic->bold. LexendDeca now has
+// no remaining italic variant on this env at any size (10pt/12pt were
+// dropped earlier, this was the last one). Bitter's own italics are
+// untouched at every size, so switching the reading font keeps real italics.
+EpdFontFamily lexenddeca14FontFamily(&lexenddeca14RegularFont, &lexenddeca14BoldFont, nullptr, nullptr);
 EpdFont lexenddeca16RegularFont(&lexenddeca_16_regular);
 EpdFont lexenddeca16BoldFont(&lexenddeca_16_bold);
 // No italic or bolditalic variant on non-scalable-font hardware (flash

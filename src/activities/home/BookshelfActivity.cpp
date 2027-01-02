@@ -37,6 +37,12 @@ constexpr fui::ActionId ACTION_GRID = 4;
 constexpr fui::ActionId ACTION_SELECT_BAR = 5;
 constexpr int16_t SELECT_BAR_CANCEL = 0;
 constexpr int16_t SELECT_BAR_ADD = 1;
+// Registered over the Collections/PinnedSeries grid's own "N / M" page-count
+// label (drawCollections()), reusing ACTION_GRID rather than a new handler
+// slot -- real cell indices are always >= 0, so a negative sentinel can never
+// collide with one; onGridEvent() intercepts it before anything else,
+// including the select-mode branch, so it still opens the picker mid-select.
+constexpr int16_t GRID_VALUE_JUMP_LETTER = -1;
 constexpr int16_t TAB_BAR_HEIGHT = 44;
 constexpr int16_t FEATURED_HEIGHT = 140;
 constexpr int16_t PREVIEW_HEIGHT = 96;
@@ -73,6 +79,21 @@ constexpr uint32_t HOME_WALK_MIN_MAX_ALLOC_HEAP = 16384;
 // A display-name override, not a filename -- generous relative to a real
 // series name, no filesystem-length constraint to respect.
 constexpr size_t SERIES_NAME_MAX_LENGTH = 96;
+
+// A-Z jump index bucket for one key string: 0 = "#" (digits/symbols, or an
+// empty/all-skipped key), 1-26 = A-Z, case-folded. Ported directly from
+// girlwithakeyboard/crosspoint-bookshelf's own BookshelfHomeUi::letterSlot()
+// (same skip set, same bucketing) -- a leaf classification function with no
+// architecture to adapt, unlike how it's actually wired up here.
+int letterSlot(const std::string& key) {
+  for (const char c : key) {
+    if (c == ' ' || c == '"' || c == '\'' || c == '(' || c == '[') continue;
+    if (c >= 'a' && c <= 'z') return c - 'a' + 1;
+    if (c >= 'A' && c <= 'Z') return c - 'A' + 1;
+    return 0;
+  }
+  return 0;
+}
 
 bool bookIsPinned(const std::string& path) {
   const auto& books = RECENT_BOOKS.getBooks();
@@ -1001,6 +1022,10 @@ void BookshelfActivity::onFeaturedEvent(const fui::ActionEvent& event, void* use
 
 void BookshelfActivity::onGridEvent(const fui::ActionEvent& event, void* user) {
   auto* self = static_cast<BookshelfActivity*>(user);
+  if (event.value == GRID_VALUE_JUMP_LETTER) {
+    self->showLetterJumpPicker();
+    return;
+  }
   // Select mode never applies to the stacks grid itself (openSeriesGroup<0):
   // its items are groups, not books, matching upstream's own exclusion of
   // `view == Collections` from the `selecting` branch -- select mode can
@@ -1719,6 +1744,11 @@ void BookshelfActivity::drawCollections(UiApp::ScreenType& screen) {
     labelStyle.align = fui::TextAlign::Center;
     labelStyle.maxLines = 1;
     screen.target().text(pageIndicatorRect, label, labelStyle);
+    // Tap the page label to jump to a letter -- mirroring upstream's own
+    // trigger here specifically (see this class's own doc comment for why
+    // only here: the list tabs have no page-count label of their own to
+    // reuse this way, so they get the Menu dropdown entry instead).
+    screen.frame().hit(pageIndicatorRect, ACTION_GRID, GRID_VALUE_JUMP_LETTER);
   }
 }
 
@@ -2029,13 +2059,15 @@ void BookshelfActivity::addFolderTab(const std::string& folder) {
 
 void BookshelfActivity::showNavMenu() {
   std::vector<std::string> options = {std::string(tr(STR_ADD_TAB)), std::string(tr(STR_BROWSE_FILES)),
-                                      std::string(tr(STR_SETTINGS_TITLE))};
+                                      std::string(tr(STR_JUMP_TO_LETTER)), std::string(tr(STR_SETTINGS_TITLE))};
   optionsPopup.show(tr(STR_MENU), options, -1, [this](const int selected) {
     if (selected == 0) {
       showAddTabPicker();
     } else if (selected == 1) {
       openFileBrowser();
     } else if (selected == 2) {
+      showLetterJumpPicker();
+    } else if (selected == 3) {
       // SettingsActivity::closeRootSettings() calls onGoHome() -- a full
       // activityManager.goHome(), tearing down and clearing the WHOLE
       // activity stack -- unless constructed with returnToParentOnClose=true,
@@ -2092,5 +2124,85 @@ void BookshelfActivity::showNavMenu() {
       requestUpdate();
     }
   });
+  requestUpdate();
+}
+
+// --- A-Z jump index ----------------------------------------------------
+
+std::vector<std::pair<int, int>> BookshelfActivity::letterIndex() const {
+  // (bucket, position in the current tab's own order) for each visible item.
+  std::vector<std::pair<int, int>> out;
+  const auto source = tabs[static_cast<size_t>(currentTabIndex)].source;
+  if (source == HomeTabsStore::Source::Collections && openSeriesGroup < 0) {
+    // The stacks grid itself: keyed by each stack's own displayName (a
+    // series' real metadata string, or a user collection's name), matching
+    // upstream's own View::Collections key.
+    for (size_t i = 0; i < seriesGroups.size(); ++i) {
+      out.push_back({letterSlot(seriesGroups[i].displayName), static_cast<int>(i)});
+    }
+  } else if ((source == HomeTabsStore::Source::Collections || source == HomeTabsStore::Source::PinnedSeries) &&
+             openSeriesGroup >= 0 && openSeriesGroup < static_cast<int>(seriesGroups.size())) {
+    // Drilled into one group's own books (Collections drill-down, or a
+    // PinnedSeries tab, which is always drilled -- see rebuildSingleSeries-
+    // Group()'s own doc comment): keyed by title, matching upstream's
+    // fallback key for every case that isn't its Collections-stacks view.
+    const auto& books = seriesGroups[static_cast<size_t>(openSeriesGroup)].books;
+    for (size_t i = 0; i < books.size(); ++i) {
+      out.push_back({letterSlot(books[i].title), static_cast<int>(i)});
+    }
+  } else {
+    // Home/Recent/Folder: the plain spine list, keyed by title.
+    for (size_t i = 0; i < spineBooks.size(); ++i) {
+      out.push_back({letterSlot(spineBooks[i].book.title), static_cast<int>(i)});
+    }
+  }
+  return out;
+}
+
+void BookshelfActivity::jumpToLetter(const int slot) {
+  for (const auto& [s, pos] : letterIndex()) {
+    if (s != slot) continue;
+    const auto source = tabs[static_cast<size_t>(currentTabIndex)].source;
+    if (source == HomeTabsStore::Source::Collections || source == HomeTabsStore::Source::PinnedSeries) {
+      // gridPage = pos / gridCellsPerPage, matching handleGridSwipe()'s own
+      // math exactly -- and its same cache-invalidation discipline:
+      // HomeCoverCache's slots are keyed by on-screen cell position, not by
+      // which book is shown there, so a page jump must invalidate it too or
+      // a stale cover from the page just left paints back over the new one.
+      if (gridCellsPerPage > 0) gridPage = pos / gridCellsPerPage;
+      coverCache.invalidate();
+    } else {
+      // The list tabs have no discrete page to snap to (this activity's
+      // ListNav scrolls continuously -- see this class's own doc comment for
+      // why that's a deliberate difference from upstream, not an oversight);
+      // jumping here means scrolling the matched row to the top of view.
+      topIndex = pos;
+    }
+    requestUpdate();
+    return;
+  }
+}
+
+void BookshelfActivity::showLetterJumpPicker() {
+  // A plain literal array, not per-call std::string construction -- the
+  // labels never vary, only which ones are enabled does.
+  static constexpr const char* const kLetterLabels[27] = {"#", "A", "B", "C", "D", "E", "F", "G", "H", "I",
+                                                            "J", "K", "L", "M", "N", "O", "P", "Q", "R", "S",
+                                                            "T", "U", "V", "W", "X", "Y", "Z"};
+  bool has[27] = {};
+  for (const auto& [s, pos] : letterIndex()) {
+    (void)pos;
+    has[static_cast<size_t>(s)] = true;
+  }
+  std::vector<bool> disabled(27);
+  for (int i = 0; i < 27; ++i) disabled[static_cast<size_t>(i)] = !has[i];
+  optionsPopup.show(tr(STR_JUMP_TO_LETTER), kLetterLabels, 27, -1, [this](const int selected) {
+    if (selected < 0 || selected >= 27) {
+      requestUpdate();
+      return;
+    }
+    jumpToLetter(selected);
+  });
+  optionsPopup.setDisabledOptions(disabled);
   requestUpdate();
 }

@@ -6,6 +6,7 @@
 
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "HomeTabsStore.h"
@@ -84,8 +85,25 @@
 // matching upstream's own `selecting` gate exactly, just not on the stacks
 // grid itself (its items are groups, not books).
 //
+// A-Z jump index (this phase): reachable both from the trailing Menu tab's
+// dropdown (every tab type, list or grid) and, on the Collections/PinnedSeries
+// grid specifically, by tapping its own existing "N / M" page-count label --
+// mirroring girlwithakeyboard/crosspoint-bookshelf's own trigger there while
+// keeping full coverage on the continuous-scroll list tabs it doesn't have at
+// all (its whole app is discretely paginated; ours deliberately isn't, see
+// the round-13 spine-list-scroll fix in CLAUDE.md). Reuses the existing
+// OptionPopup modal (a plain "#"/A-Z list, unmatched letters disabled via
+// setDisabledOptions) rather than a bespoke 6-column grid -- no new touch
+// surface, no new UiApp handler slot. Indexed by the current tab's own
+// content: a stack's displayName on the Collections stacks grid, a book's
+// title everywhere else (the drill-down grid and every list tab) -- matching
+// upstream's own "title is the universal fallback key" behavior. Jumping sets
+// topIndex directly on a list tab (this activity's ListNav has no discrete
+// page concept to snap to) or gridPage = pos / gridCellsPerPage on a grid tab,
+// matching handleGridSwipe()'s own cache-invalidation discipline.
+//
 // Still later phases (see the project's own CLAUDE.md for the full phase
-// breakdown), not built here: the A-Z jump index and the reading calendar.
+// breakdown), not built here: the reading calendar.
 class BookshelfActivity final : public Activity {
  public:
   BookshelfActivity(GfxRenderer& renderer, MappedInputManager& mappedInput);
@@ -181,6 +199,15 @@ class BookshelfActivity final : public Activity {
   void reloadAfterBookAction();
   void openFileBrowser();
   void showNavMenu();
+
+  // A-Z jump index: letterIndex() pairs each visible item (in its current
+  // list/grid order) with a bucket -- 0 = "#" (digits/symbols), 1-26 = A-Z --
+  // keyed on a stack's displayName or a book's title (see this class's own
+  // doc comment above). jumpToLetter() finds the first match and scrolls or
+  // pages to it; showLetterJumpPicker() builds the popup itself.
+  std::vector<std::pair<int, int>> letterIndex() const;
+  void jumpToLetter(int slot);
+  void showLetterJumpPicker();
 
   // User Collections: rename/delete a collection (stack long-press, the
   // isUserCollection branch of showStackMenu()); add one or more books to a
